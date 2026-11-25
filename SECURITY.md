@@ -83,7 +83,7 @@ openssl rand -base64 32
 BETTER_AUTH_SECRET=your-generated-secret-here
 ```
 
-Never use the example secret from `.env.example` in production.
+Set a separate random `POSTGRES_PASSWORD` before running Compose. Dev publishes PostgreSQL on loopback only; production does not publish it. Changing the Compose value does not rotate an existing database password.
 
 ### 5. Protect sensitive files
 - **Never commit `.env` files** to version control
@@ -113,10 +113,16 @@ Automate backups with cron or a backup service.
 - Watch for suspicious activity (failed login attempts, unusual API usage)
 - Set up log aggregation (optional) for production deployments
 
+## External data flows
+
+Workspace AI is disabled by default. Enabling it authorizes sending chat history, CRM schema and tool results to OpenRouter and the selected model provider when chat runs. Use a workspace-specific key and review provider retention terms; see the [OpenRouter cutover runbook](docs/rfc/0001-openrouter-cutover.md).
+
+Marketing analytics is disabled by default. If configured, it requires visitor consent and only runs on the public landing page, not auth or CRM routes.
+
 ## Common Security Issues
 
 ### API Key Exposure
-- API keys start with `oc_sk_` and grant full access to the workspace
+- API keys start with `oc_sk_`. Access requires live membership and is limited by the current role and explicit scopes. See the [API key cutover runbook](docs/rfc/0001-api-key-cutover.md).
 - Store API keys securely (password manager, environment variables)
 - Revoke API keys if compromised (Settings → API Keys)
 - Use separate API keys per integration (easier to revoke)
@@ -133,8 +139,7 @@ Automate backups with cron or a backup service.
 
 ### CSRF (Cross-Site Request Forgery)
 - Better Auth includes CSRF protection
-- API routes use Bearer token authentication (not cookies)
-- No additional CSRF tokens needed for API routes
+- CRM API routes support cookie sessions as well as scoped bearer tokens; keep the configured app URL and trusted origins narrow.
 
 ### Rate Limiting
 - OpenClaw does not include built-in rate limiting (planned for future)

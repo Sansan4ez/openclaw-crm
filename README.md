@@ -24,7 +24,7 @@
 
 Most CRMs are closed-source, expensive, and impossible for AI agents to work with natively. OpenClaw CRM is different: it ships with a full REST API, machine-readable docs, and first-class OpenClaw Bot integration. Your AI agent can search contacts, create deals, update records, and manage tasks without any glue code.
 
-Self-host it on your own server. No vendor lock-in, no per-seat pricing, no data leaving your infrastructure.
+Self-host the CRM database on your infrastructure. Analytics and workspace AI are off by default. When used, optional integrations send data to their configured providers: AI sends chat history, schema, and tool results to OpenRouter and the selected model provider. Optional, consent-gated analytics applies only to the public landing page.
 
 ## OpenClaw Bot Integration
 
@@ -99,10 +99,13 @@ pnpm install
 ### 2. Set up environment
 
 ```bash
-cp .env.example apps/web/.env
+cp .env.example .env
+# Set two distinct random values in .env; run this once for each secret:
+openssl rand -hex 32
+cp .env apps/web/.env
 ```
 
-Edit `apps/web/.env` with your database credentials and a random `BETTER_AUTH_SECRET`.
+Set `POSTGRES_PASSWORD` and `BETTER_AUTH_SECRET` in the root `.env` before starting Compose. In `apps/web/.env`, also set `DATABASE_URL` with the matching password and set both app URLs to `http://localhost:3001` for `pnpm dev`.
 
 ### 3. Start PostgreSQL
 
@@ -114,10 +117,10 @@ docker compose up db -d
 
 Or use an existing PostgreSQL instance and update `DATABASE_URL` in `.env`.
 
-### 4. Push database schema
+### 4. Apply database migrations
 
 ```bash
-pnpm db:push
+pnpm db:migrate
 ```
 
 ### 5. Seed default data
@@ -149,21 +152,19 @@ This starts PostgreSQL and the Next.js dev server.
 ### Production
 
 ```bash
-# Set required env vars
-export BETTER_AUTH_SECRET=$(openssl rand -base64 32)
-
+# Set POSTGRES_PASSWORD, BETTER_AUTH_SECRET and NEXT_PUBLIC_APP_URL in .env first.
+# Apply migrations with pnpm db:migrate from a trusted host with DB access.
 # Build and run
 docker compose -f docker-compose.prod.yml up --build -d
 ```
 
-See `.env.example` for all configurable environment variables.
+Generate a URL-safe PostgreSQL password and a separate auth secret (for example, run `openssl rand -hex 32` twice). The bundled production PostgreSQL uses the private Compose network and `DATABASE_SSL=disable`; leave `DATABASE_SSL` unset for external production databases so the app requires TLS. Apply migrations before routing traffic to the new app. See the [tenant cutover runbook](docs/rfc/0001-tenant-cutover.md) when upgrading an existing installation and `.env.example` for configuration.
 
 ## AI Chat Setup
 
-1. Get an API key from [OpenRouter](https://openrouter.ai)
-2. Go to **Settings > AI** in the app
-3. Enter your OpenRouter API key and select a model
-4. Navigate to **/chat** and start talking to your data
+1. Provision a workspace-specific key from [OpenRouter](https://openrouter.ai) in the server's secret store following the [cutover runbook](docs/rfc/0001-openrouter-cutover.md). Do not paste it into the CRM.
+2. As a workspace admin, review the data-sharing notice in **Settings > AI**, select a model, and explicitly enable AI.
+3. Open **Chat**. Disable AI in workspace settings to stop new OpenRouter requests.
 
 ## Project Structure
 

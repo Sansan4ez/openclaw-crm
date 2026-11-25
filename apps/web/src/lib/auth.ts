@@ -3,9 +3,15 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { db } from "@/db";
 import * as schema from "@/db/schema";
 
+const secret = process.env.BETTER_AUTH_SECRET?.trim();
+if (process.env.NEXT_PHASE !== "phase-production-build" &&
+    (!secret || secret.length < 32 || secret === "change-me-to-a-random-secret-at-least-32-chars")) {
+  throw new Error("Set a random BETTER_AUTH_SECRET of at least 32 characters");
+}
+
 export const auth = betterAuth({
-  baseURL: process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3001",
-  secret: process.env.BETTER_AUTH_SECRET,
+  baseURL: process.env.BETTER_AUTH_URL || process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3001",
+  secret,
   trustedOrigins: (process.env.TRUSTED_ORIGINS || "").split(",").filter(Boolean),
   database: drizzleAdapter(db, {
     provider: "pg",
