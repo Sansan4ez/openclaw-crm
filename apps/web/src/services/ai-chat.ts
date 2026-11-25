@@ -5,6 +5,8 @@ import {
   objects,
 } from "@/db/schema";
 import { eq, desc, asc } from "drizzle-orm";
+import type { AuthContext } from "@/lib/api-utils";
+import { allowsScope, toolPolicies } from "@/lib/api-policy";
 import { globalSearch } from "./search";
 import { listObjects, getObjectBySlug, getObjectWithAttributes } from "./objects";
 import { listRecords, getRecord, createRecord, updateRecord, deleteRecord } from "./records";
@@ -24,9 +26,11 @@ export interface ToolHandler {
   execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
 }
 
-interface ToolContext {
-  workspaceId: string;
-  userId: string;
+type ToolContext = AuthContext;
+
+export function getToolHandler(name: string, ctx: ToolContext): ToolHandler | undefined {
+  if (!allowsScope(ctx, "ai:chat") || !allowsScope(ctx, toolPolicies.get(name))) return undefined;
+  return toolHandlers[name];
 }
 
 interface OpenRouterMessage {
@@ -297,7 +301,7 @@ async function resolveObjectId(slug: string, workspaceId: string): Promise<strin
   return obj?.id ?? null;
 }
 
-export const toolHandlers: Record<string, ToolHandler> = {
+const toolHandlers: Record<string, ToolHandler> = {
   search_records: {
     requiresConfirmation: false,
     async execute(args, ctx) {
@@ -608,6 +612,7 @@ export async function getConversationMessages(conversationId: string) {
 export async function callOpenRouter(
   config: AIConfig,
   messages: OpenRouterMessage[],
+  ctx: ToolContext,
   stream = true
 ) {
   return fetch("https://openrouter.ai/api/v1/chat/completions", {
@@ -621,7 +626,7 @@ export async function callOpenRouter(
     body: JSON.stringify({
       model: config.model,
       messages,
-      tools: toolDefinitions,
+      tools: toolDefinitions.filter((tool) => getToolHandler(tool.function.name, ctx)),
       stream,
     }),
   });

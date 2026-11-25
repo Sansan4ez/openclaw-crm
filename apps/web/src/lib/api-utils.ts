@@ -2,15 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/db";
 import { workspaceMembers, apiKeys } from "@/db/schema";
-import { eq, and, isNull } from "drizzle-orm";
+import { eq, and, isNull, gt, or } from "drizzle-orm";
 import { createHash } from "crypto";
+import { allowsScope, routePolicy, storedScopes, type GrantedScope } from "./api-policy";
 
-export interface AuthContext {
+export type AuthContext = {
   userId: string;
   workspaceId: string;
   workspaceRole: "admin" | "member";
-  authMethod?: "cookie" | "api_key";
-}
+} & ({ authMethod: "cookie" } | { authMethod: "api_key"; keyId: string; scopes: GrantedScope[] });
 
 function hashApiKey(key: string): string {
   return createHash("sha256").update(key).digest("hex");
@@ -24,11 +24,12 @@ function hashApiKey(key: string): string {
 export async function getAuthContext(req: NextRequest): Promise<AuthContext | null> {
   // 1. Check for Bearer token auth
   const authHeader = req.headers.get("authorization");
-  if (authHeader?.startsWith("Bearer ")) {
-    const token = authHeader.slice(7);
-    if (token.startsWith("oc_sk_")) {
-      return getApiKeyAuthContext(token);
-    }
+  if (authHeader !== null) {
+    const ctx = await authenticateBearer(authHeader);
+    if (!ctx || !allowsScope(ctx, routePolicy(req.nextUrl.pathname, req.method))) return null;
+    void db.update(apiKeys).set({ lastUsedAt: new Date() })
+      .where(and(eq(apiKeys.id, ctx.keyId), isNull(apiKeys.revokedAt))).execute().catch(() => {});
+    return ctx;
   }
 
   // 2. Fall back to cookie-based auth
@@ -69,6 +70,8 @@ export async function getAuthContext(req: NextRequest): Promise<AuthContext | nu
         authMethod: "cookie",
       };
     }
+    // An explicit workspace is never silently replaced with another tenant.
+    return null;
   }
 
   // 4. Fall back to user's first workspace membership
@@ -94,58 +97,24 @@ export async function getAuthContext(req: NextRequest): Promise<AuthContext | nu
   return null;
 }
 
-async function getApiKeyAuthContext(token: string): Promise<AuthContext | null> {
-  const keyHash = hashApiKey(token);
-
-  const keys = await db
-    .select({
-      id: apiKeys.id,
-      userId: apiKeys.userId,
-      workspaceId: apiKeys.workspaceId,
-      expiresAt: apiKeys.expiresAt,
-    })
-    .from(apiKeys)
-    .where(and(eq(apiKeys.keyHash, keyHash), isNull(apiKeys.revokedAt)))
-    .limit(1);
-
-  if (keys.length === 0) {
-    return null;
-  }
-
-  const key = keys[0];
-
-  // Check expiration
-  if (key.expiresAt && key.expiresAt < new Date()) {
-    return null;
-  }
-
-  // Fire-and-forget: update last_used_at
-  db.update(apiKeys)
-    .set({ lastUsedAt: new Date() })
-    .where(eq(apiKeys.id, key.id))
-    .execute()
-    .catch(() => {});
-
-  // Look up the user's workspace role
-  const memberships = await db
-    .select({ role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(
-      and(
-        eq(workspaceMembers.userId, key.userId),
-        eq(workspaceMembers.workspaceId, key.workspaceId)
-      )
-    )
-    .limit(1);
-
-  const role = memberships.length > 0 ? memberships[0].role : "member";
-
-  return {
-    userId: key.userId,
-    workspaceId: key.workspaceId,
-    workspaceRole: role,
-    authMethod: "api_key",
-  };
+export async function authenticateBearer(header: string): Promise<Extract<AuthContext, { authMethod: "api_key" }> | null> {
+  const match = /^Bearer (oc_sk_[a-f0-9]{48})$/i.exec(header);
+  if (!match) return null;
+  const [key] = await db.select({
+    keyId: apiKeys.id,
+    userId: apiKeys.userId,
+    workspaceId: apiKeys.workspaceId,
+    workspaceRole: workspaceMembers.role,
+    scopes: apiKeys.scopes,
+  }).from(apiKeys).innerJoin(workspaceMembers, and(
+    eq(workspaceMembers.userId, apiKeys.userId),
+    eq(workspaceMembers.workspaceId, apiKeys.workspaceId),
+  )).where(and(eq(apiKeys.keyHash, hashApiKey(match[1])), isNull(apiKeys.revokedAt),
+    or(isNull(apiKeys.expiresAt), gt(apiKeys.expiresAt, new Date())),
+  )).limit(1);
+  if (!key) return null;
+  // A valid credential with a prohibited legacy/invalid grant has no scopes.
+  return { ...key, authMethod: "api_key", scopes: storedScopes(key.scopes) ?? [] };
 }
 
 /** Return a 401 JSON response */
