@@ -5,29 +5,30 @@ import { STANDARD_OBJECTS, DEAL_STAGES } from "@openclaw-crm/shared";
 
 // ─── Workspace ───────────────────────────────────────────────────────
 
+const workspaceFields = {
+  id: workspaces.id,
+  name: workspaces.name,
+  slug: workspaces.slug,
+  createdAt: workspaces.createdAt,
+  updatedAt: workspaces.updatedAt,
+};
+
 export async function getWorkspace(workspaceId: string) {
   const rows = await db
-    .select()
+    .select(workspaceFields)
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId))
     .limit(1);
   return rows[0] ?? null;
 }
 
-export async function updateWorkspace(
-  workspaceId: string,
-  input: { name?: string; settings?: Record<string, unknown> }
-) {
+export async function updateWorkspace(workspaceId: string, name: string) {
   const [updated] = await db
     .update(workspaces)
-    .set({
-      ...(input.name !== undefined && { name: input.name }),
-      ...(input.settings !== undefined && { settings: input.settings }),
-      updatedAt: new Date(),
-    })
+    .set({ name, updatedAt: new Date() })
     .where(eq(workspaces.id, workspaceId))
-    .returning();
-  return updated;
+    .returning(workspaceFields);
+  return updated ?? null;
 }
 
 /** Create a new workspace with the creator as admin, and seed standard objects */
@@ -56,7 +57,7 @@ export async function createWorkspace(name: string, userId: string) {
       slug: finalSlug,
       settings: {},
     })
-    .returning();
+    .returning(workspaceFields);
 
   // Add creator as admin
   await db.insert(workspaceMembers).values({

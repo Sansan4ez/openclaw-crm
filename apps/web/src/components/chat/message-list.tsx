@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmationCard } from "./confirmation-card";
@@ -261,7 +261,7 @@ export function MessageList({
 }
 
 function SimpleMarkdown({ content }: { content: string }) {
-  // Simple markdown rendering: bold, italic, code blocks, inline code, links
+  // Render supported Markdown as React nodes, never HTML.
   const parts = content.split(/(```[\s\S]*?```)/g);
 
   return (
@@ -314,10 +314,15 @@ function InlineMarkdown({ line }: { line: string }) {
     return <span className="block pl-2">{numMatch[1]}. {numMatch[2]}</span>;
   }
 
-  // Bold + inline code
-  const formatted = line
-    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, '<code class="bg-background rounded px-1 py-0.5 text-xs">$1</code>');
-
-  return <span dangerouslySetInnerHTML={{ __html: formatted }} />;
+  return (
+    <span>
+      {line.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
+        if (index % 2 === 0) return part;
+        if (part.startsWith("`")) {
+          return <code key={index} className="bg-background rounded px-1 py-0.5 text-xs">{part.slice(1, -1)}</code>;
+        }
+        return <strong key={index}>{part.slice(2, -2)}</strong>;
+      })}
+    </span>
+  );
 }

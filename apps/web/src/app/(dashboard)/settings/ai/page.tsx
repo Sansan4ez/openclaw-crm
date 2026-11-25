@@ -2,9 +2,8 @@
 
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Eye, EyeOff, CheckCircle2, XCircle, Loader2 } from "lucide-react";
+import { CheckCircle2, XCircle, Loader2 } from "lucide-react";
 
 const MODELS = [
   { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4" },
@@ -17,10 +16,11 @@ const MODELS = [
 ];
 
 export default function AISettingsPage() {
-  const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("anthropic/claude-sonnet-4");
   const [hasApiKey, setHasApiKey] = useState(false);
-  const [showKey, setShowKey] = useState(false);
+  const [enabled, setEnabled] = useState(false);
+  const [savedEnabled, setSavedEnabled] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<"success" | "error" | null>(null);
@@ -33,6 +33,8 @@ export default function AISettingsPage() {
         if (data.data) {
           setModel(data.data.model);
           setHasApiKey(data.data.hasApiKey);
+          setEnabled(data.data.enabled);
+          setSavedEnabled(data.data.enabled);
         }
       })
       .catch(() => {});
@@ -40,21 +42,22 @@ export default function AISettingsPage() {
 
   async function handleSave() {
     setSaving(true);
+    setSaveError("");
     try {
-      const body: Record<string, string> = { model };
-      if (apiKey) body.apiKey = apiKey;
-
       const res = await fetch("/api/v1/ai-settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ model, enabled }),
       });
-
+      const data = await res.json();
       if (res.ok) {
-        const data = await res.json();
         setHasApiKey(data.data.hasApiKey);
-        setApiKey("");
+        setSavedEnabled(data.data.enabled);
+      } else {
+        setSaveError(data.error?.message || "Could not save AI settings");
       }
+    } catch {
+      setSaveError("Could not save AI settings");
     } finally {
       setSaving(false);
     }
@@ -65,12 +68,7 @@ export default function AISettingsPage() {
     setTestResult(null);
     setTestMessage("");
     try {
-      const keyToTest = apiKey || undefined;
-      const res = await fetch("/api/v1/ai-settings/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apiKey: keyToTest, model }),
-      });
+      const res = await fetch("/api/v1/ai-settings/test", { method: "POST" });
       const data = await res.json();
       if (res.ok && data.data?.success) {
         setTestResult("success");
@@ -98,38 +96,19 @@ export default function AISettingsPage() {
 
       <div className="space-y-4">
         <div className="space-y-2">
-          <Label htmlFor="apiKey">OpenRouter API Key</Label>
-          <div className="relative">
-            <Input
-              id="apiKey"
-              type={showKey ? "text" : "password"}
-              placeholder={hasApiKey ? "••••••••••••••••" : "sk-or-v1-..."}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              className="pr-10"
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey(!showKey)}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
-          </div>
-          {hasApiKey && !apiKey && (
-            <p className="text-xs text-muted-foreground">API key is set. Enter a new key to replace it.</p>
-          )}
-          <p className="text-xs text-muted-foreground">
-            Get your API key from{" "}
-            <a
-              href="https://openrouter.ai/keys"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline"
-            >
-              openrouter.ai/keys
-            </a>
+          <p id="ai-disclosure" className="text-sm text-muted-foreground">
+            When enabled and used, OpenRouter and the selected model provider receive chat history,
+            CRM schema and tool results, which may contain workspace data. Enable only if your
+            workspace permits sending that data to these providers.
           </p>
+          <p className="text-xs text-muted-foreground">
+            {hasApiKey ? "A workspace key is configured on the server." : "Ask your deployment operator to provision a workspace key."}
+          </p>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)}
+              aria-describedby="ai-disclosure" />
+            Enable AI in this workspace
+          </label>
         </div>
 
         <div className="space-y-2">
@@ -153,7 +132,7 @@ export default function AISettingsPage() {
             {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
             Save
           </Button>
-          <Button variant="outline" onClick={handleTest} disabled={testing || (!hasApiKey && !apiKey)}>
+          <Button variant="outline" onClick={handleTest} disabled={testing || saving || !hasApiKey || !enabled || !savedEnabled}>
             {testing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
             Test Connection
           </Button>
@@ -164,6 +143,7 @@ export default function AISettingsPage() {
             </span>
           )}
         </div>
+        {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
       </div>
     </div>
   );
