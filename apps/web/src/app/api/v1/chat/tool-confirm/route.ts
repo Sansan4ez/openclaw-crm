@@ -1,12 +1,12 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, badRequest, forbidden, type AuthContext } from "@/lib/api-utils";
 import {
   getAIConfig,
   buildSystemPrompt,
   buildConversationMessages,
   saveMessage,
   getConversation,
-  toolHandlers,
+  getToolHandler,
   callOpenRouter,
 } from "@/services/ai-chat";
 import { db } from "@/db";
@@ -57,9 +57,9 @@ export async function POST(req: NextRequest) {
   const pending = metadata?.pendingToolCalls?.find((tc) => tc.id === toolCallId);
   if (!pending) return badRequest("Tool call not found");
 
-  const toolCtx = { workspaceId: ctx.workspaceId, userId: ctx.userId };
-  const handler = toolHandlers[pending.name];
-  if (!handler) return badRequest("Unknown tool");
+  const toolCtx = ctx;
+  const handler = getToolHandler(pending.name, toolCtx);
+  if (!handler?.requiresConfirmation) return forbidden();
 
   let resultStr: string;
 
@@ -116,7 +116,7 @@ export async function POST(req: NextRequest) {
       try {
         await streamContinuation(config, openRouterMessages, conversationId, toolCtx, controller, encoder);
       } catch (e) {
-        const errorMsg = e instanceof Error ? e.message : "Stream error";
+        const errorMsg = "Stream error";
         controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: errorMsg })}\n\n`));
       } finally {
         controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
@@ -138,7 +138,7 @@ async function streamContinuation(
   config: { apiKey: string; model: string },
   openRouterMessages: Array<{ role: string; content?: string | null; tool_calls?: unknown[]; tool_call_id?: string; name?: string }>,
   conversationId: string,
-  toolCtx: { workspaceId: string; userId: string },
+  toolCtx: AuthContext,
   controller: ReadableStreamDefaultController,
   encoder: TextEncoder,
   depth = 0
@@ -148,7 +148,7 @@ async function streamContinuation(
     return;
   }
 
-  const res = await callOpenRouter(config, openRouterMessages as Parameters<typeof callOpenRouter>[1], true);
+  const res = await callOpenRouter(config, openRouterMessages as Parameters<typeof callOpenRouter>[1], toolCtx);
   if (!res.ok) {
     controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: `OpenRouter error: ${res.status}` })}\n\n`));
     return;
@@ -214,7 +214,7 @@ async function streamContinuation(
     });
 
     for (const tc of toolCalls) {
-      const handler = toolHandlers[tc.function.name];
+      const handler = getToolHandler(tc.function.name, toolCtx);
       if (!handler) continue;
 
       if (handler.requiresConfirmation) {
@@ -265,7 +265,7 @@ async function streamContinuation(
       }
     }
 
-    const hasPending = toolCalls.some((tc) => toolHandlers[tc.function.name]?.requiresConfirmation);
+    const hasPending = toolCalls.some((tc) => getToolHandler(tc.function.name, toolCtx)?.requiresConfirmation);
     if (!hasPending) {
       await streamContinuation(config, openRouterMessages, conversationId, toolCtx, controller, encoder, depth + 1);
     }

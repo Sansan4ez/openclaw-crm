@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, success, badRequest } from "@/lib/api-utils";
+import { z } from "zod";
+import { getAuthContext, unauthorized, success, badRequest, requireAdmin } from "@/lib/api-utils";
 import { listMembers, addMemberByEmail } from "@/services/workspace";
 
 export async function GET(req: NextRequest) {
@@ -14,14 +15,12 @@ export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  if (ctx.workspaceRole !== "admin") {
-    return badRequest("Only admins can add members");
-  }
-
-  const body = await req.json();
-  const { email, role } = body;
-
-  if (!email) return badRequest("email is required");
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
+  const body = z.object({ email: z.string().trim().email(), role: z.enum(["admin", "member"]).optional() })
+    .safeParse(await req.json().catch(() => null));
+  if (!body.success) return badRequest("Provide a valid email and role");
+  const { email, role } = body.data;
 
   try {
     const member = await addMemberByEmail(
@@ -30,8 +29,7 @@ export async function POST(req: NextRequest) {
       role ?? "member"
     );
     return success(member, 201);
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Failed to add member";
-    return badRequest(message);
+  } catch {
+    return badRequest("Could not add this member");
   }
 }

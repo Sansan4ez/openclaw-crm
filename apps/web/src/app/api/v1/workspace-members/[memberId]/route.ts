@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, notFound, badRequest, success, requireAdmin } from "@/lib/api-utils";
 import { updateMemberRole, removeMember } from "@/services/workspace";
 
 export async function PATCH(
@@ -9,21 +9,20 @@ export async function PATCH(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  if (ctx.workspaceRole !== "admin") {
-    return badRequest("Only admins can change member roles");
-  }
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
 
   const { memberId } = await params;
-  const body = await req.json();
-  const { role } = body;
+  const body = await req.json().catch(() => null);
+  const role = body?.role;
 
-  if (!role || !["admin", "member"].includes(role)) {
+  if (role !== "admin" && role !== "member") {
     return badRequest("role must be 'admin' or 'member'");
   }
 
   const updated = await updateMemberRole(ctx.workspaceId, memberId, role);
   if (!updated) return notFound("Member not found");
-
+  if (updated === "last-admin") return badRequest("Cannot demote the last admin");
   return success(updated);
 }
 
@@ -34,18 +33,11 @@ export async function DELETE(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  if (ctx.workspaceRole !== "admin") {
-    return badRequest("Only admins can remove members");
-  }
-
+  const denied = requireAdmin(ctx);
+  if (denied) return denied;
   const { memberId } = await params;
-
-  try {
-    const removed = await removeMember(ctx.workspaceId, memberId);
-    if (!removed) return notFound("Member not found");
-    return success(removed);
-  } catch (e: unknown) {
-    const message = e instanceof Error ? e.message : "Failed to remove member";
-    return badRequest(message);
-  }
+  const removed = await removeMember(ctx.workspaceId, memberId);
+  if (!removed) return notFound("Member not found");
+  if (removed === "last-admin") return badRequest("Cannot remove the last admin");
+  return success(removed);
 }

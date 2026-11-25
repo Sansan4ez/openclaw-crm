@@ -1,5 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success, notFound, requireAdmin } from "@/lib/api-utils";
+import { NextRequest } from "next/server";
+import { getAuthContext, unauthorized, success, notFound, forbidden } from "@/lib/api-utils";
 import { revokeApiKey } from "@/services/api-keys";
 
 /** DELETE /api/v1/api-keys/:keyId — Revoke an API key (admin only) */
@@ -10,8 +10,7 @@ export async function DELETE(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  const adminCheck = requireAdmin(ctx);
-  if (adminCheck) return adminCheck;
+  if (ctx.authMethod !== "cookie" || ctx.workspaceRole !== "admin") return forbidden();
 
   const { keyId } = await params;
 

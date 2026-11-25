@@ -14,6 +14,14 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Loader2, Plus, Trash2, Copy, Check, AlertTriangle } from "lucide-react";
+import type { ApiScope } from "@/lib/api-policy";
+
+const scopeOptions: Record<ApiScope, string> = {
+  "crm:read": "Read CRM data",
+  "crm:write": "Modify CRM data",
+  "workspace:admin": "Manage workspace and members",
+  "ai:chat": "Use AI chat (tools also require CRM permissions)",
+};
 
 interface ApiKey {
   id: string;
@@ -33,6 +41,7 @@ export default function ApiKeysPage() {
   // Create dialog
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
+  const [scopes, setScopes] = useState<ApiScope[]>([]);
   const [creating, setCreating] = useState(false);
 
   // Key reveal dialog
@@ -62,19 +71,20 @@ export default function ApiKeysPage() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!newName.trim() || !scopes.length) return;
     setCreating(true);
     setError("");
     try {
       const res = await fetch("/api/v1/api-keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName.trim() }),
+        body: JSON.stringify({ name: newName.trim(), scopes }),
       });
       if (res.ok) {
         const data = await res.json();
         setRevealedKey(data.data.key);
         setNewName("");
+        setScopes([]);
         setShowCreate(false);
         fetchKeys();
       } else {
@@ -223,6 +233,18 @@ export default function ApiKeysPage() {
                   autoFocus
                 />
               </div>
+              <fieldset className="space-y-1">
+                <legend className="text-sm font-medium">Access scopes</legend>
+                {(Object.entries(scopeOptions) as [ApiScope, string][]).map(([scope, label]) => (
+                  <label key={scope} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={scopes.includes(scope)} onChange={(event) => {
+                      const checked = event.target.checked;
+                      setScopes((current) => checked ? [...current, scope] : current.filter((item) => item !== scope));
+                    }} />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
             </div>
             <DialogFooter>
               <Button
@@ -232,7 +254,7 @@ export default function ApiKeysPage() {
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={creating || !newName.trim()}>
+              <Button type="submit" disabled={creating || !newName.trim() || !scopes.length}>
                 {creating && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
                 Create
               </Button>

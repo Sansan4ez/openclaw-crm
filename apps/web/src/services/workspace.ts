@@ -1,6 +1,6 @@
 import { db } from "@/db";
-import { workspaces, workspaceMembers, users, objects, attributes, statuses } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { workspaces, workspaceMembers, users, objects, attributes, statuses, apiKeys } from "@/db/schema";
+import { eq, and, isNull } from "drizzle-orm";
 import { STANDARD_OBJECTS, DEAL_STAGES } from "@openclaw-crm/shared";
 
 // ─── Workspace ───────────────────────────────────────────────────────
@@ -191,10 +191,14 @@ export async function addMemberByEmail(
     throw new Error("User is already a member of this workspace");
   }
 
-  const [member] = await db
-    .insert(workspaceMembers)
-    .values({ workspaceId, userId: user.id, role })
-    .returning();
+  const member = await db.transaction(async (tx) => {
+    const [created] = await tx.insert(workspaceMembers).values({ workspaceId, userId: user.id, role }).returning();
+    // Rejoining must not revive a legacy orphaned key from before transactional removal.
+    await tx.update(apiKeys).set({ revokedAt: new Date() }).where(and(
+      eq(apiKeys.workspaceId, workspaceId), eq(apiKeys.userId, user.id), isNull(apiKeys.revokedAt),
+    ));
+    return created;
+  });
 
   return {
     ...member,
@@ -209,52 +213,35 @@ export async function updateMemberRole(
   memberId: string,
   role: "admin" | "member"
 ) {
-  const [updated] = await db
-    .update(workspaceMembers)
-    .set({ role })
-    .where(
-      and(
-        eq(workspaceMembers.id, memberId),
-        eq(workspaceMembers.workspaceId, workspaceId)
-      )
-    )
-    .returning();
-  return updated ?? null;
+  return db.transaction(async (tx) => {
+    const members = await tx.select().from(workspaceMembers)
+      .where(eq(workspaceMembers.workspaceId, workspaceId)).orderBy(workspaceMembers.id).for("update");
+    const current = members.find((row) => row.id === memberId);
+    if (!current) return null;
+    if (current.role === "admin" && role === "member" && members.filter((row) => row.role === "admin").length <= 1) {
+      return "last-admin" as const;
+    }
+    const [updated] = await tx.update(workspaceMembers).set({ role }).where(and(
+      eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId),
+    )).returning();
+    return updated ?? null;
+  });
 }
 
 export async function removeMember(workspaceId: string, memberId: string) {
-  const rows = await db
-    .select()
-    .from(workspaceMembers)
-    .where(
-      and(
-        eq(workspaceMembers.id, memberId),
-        eq(workspaceMembers.workspaceId, workspaceId)
-      )
-    )
-    .limit(1);
-
-  if (rows.length === 0) return null;
-
-  // Don't allow removing the last admin
-  if (rows[0].role === "admin") {
-    const adminCount = await db
-      .select()
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.role, "admin")
-        )
-      );
-    if (adminCount.length <= 1) {
-      throw new Error("Cannot remove the last admin");
+  return db.transaction(async (tx) => {
+    const members = await tx.select().from(workspaceMembers)
+      .where(eq(workspaceMembers.workspaceId, workspaceId)).orderBy(workspaceMembers.id).for("update");
+    const member = members.find((row) => row.id === memberId);
+    if (!member) return null;
+    if (member.role === "admin" && members.filter((row) => row.role === "admin").length <= 1) {
+      return "last-admin" as const;
     }
-  }
-
-  await db
-    .delete(workspaceMembers)
-    .where(eq(workspaceMembers.id, memberId));
-
-  return rows[0];
+    await tx.update(apiKeys).set({ revokedAt: new Date() }).where(and(
+      eq(apiKeys.workspaceId, workspaceId), eq(apiKeys.userId, member.userId), isNull(apiKeys.revokedAt),
+    ));
+    await tx.delete(workspaceMembers)
+      .where(and(eq(workspaceMembers.id, memberId), eq(workspaceMembers.workspaceId, workspaceId)));
+    return member;
+  });
 }

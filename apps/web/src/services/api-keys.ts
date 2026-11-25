@@ -1,5 +1,6 @@
 import { db } from "@/db";
-import { apiKeys } from "@/db/schema";
+import { apiKeys, workspaceMembers } from "@/db/schema";
+import { parseScopes, type GrantedScope } from "@/lib/api-policy";
 import { eq, and, isNull } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
 
@@ -15,34 +16,24 @@ function generateApiKey(): string {
 export async function createApiKey(
   workspaceId: string,
   userId: string,
-  options: { name: string; scopes?: string[]; expiresAt?: Date }
+  options: { name: string; scopes: readonly GrantedScope[]; expiresAt?: Date }
 ) {
-  const fullKey = generateApiKey();
-  const keyHash = hashKey(fullKey);
-  const keyPrefix = fullKey.slice(0, 14) + "...";
+  const scopes = parseScopes(options.scopes);
+  if (!scopes) throw new Error("Invalid API key scopes");
+  return db.transaction(async (tx) => {
+    const [membership] = await tx.select({ role: workspaceMembers.role }).from(workspaceMembers)
+      .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+      .for("update");
+    if (membership?.role !== "admin") return null;
 
-  const [created] = await db
-    .insert(apiKeys)
-    .values({
-      keyPrefix,
-      keyHash,
-      name: options.name,
-      workspaceId,
-      userId,
-      scopes: JSON.stringify(options.scopes ?? ["*"]),
-      expiresAt: options.expiresAt ?? null,
-    })
-    .returning();
-
-  return {
-    id: created.id,
-    key: fullKey,
-    keyPrefix,
-    name: created.name,
-    scopes: JSON.parse(created.scopes),
-    expiresAt: created.expiresAt,
-    createdAt: created.createdAt,
-  };
+    const fullKey = generateApiKey();
+    const keyPrefix = fullKey.slice(0, 14) + "...";
+    const [created] = await tx.insert(apiKeys).values({
+      keyPrefix, keyHash: hashKey(fullKey), name: options.name, workspaceId, userId,
+      scopes: JSON.stringify(scopes), expiresAt: options.expiresAt ?? null,
+    }).returning({ id: apiKeys.id, name: apiKeys.name, expiresAt: apiKeys.expiresAt, createdAt: apiKeys.createdAt });
+    return { ...created, key: fullKey, keyPrefix, scopes };
+  });
 }
 
 export async function listApiKeys(workspaceId: string) {
@@ -62,8 +53,13 @@ export async function listApiKeys(workspaceId: string) {
 
   return keys.map((k) => ({
     ...k,
-    scopes: JSON.parse(k.scopes),
+    scopes: displayScopes(k.scopes),
   }));
+}
+
+function displayScopes(stored: string) {
+  try { return parseScopes(JSON.parse(stored), true) ?? []; }
+  catch { return []; }
 }
 
 export async function revokeApiKey(keyId: string, workspaceId: string) {
