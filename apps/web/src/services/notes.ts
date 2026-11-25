@@ -1,136 +1,72 @@
 import { db } from "@/db";
 import { notes, objects, records } from "@/db/schema";
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import type { Database, ResourceContext } from "@/lib/resource-context";
 import { batchGetRecordDisplayNames } from "./display-names";
 
-export interface NoteData {
-  id: string;
-  recordId: string;
-  title: string;
-  content: unknown;
-  createdBy: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-  recordDisplayName?: string;
-  objectSlug?: string;
-  objectName?: string;
+function recordScope(ctx: ResourceContext, objectSlug?: string) {
+  return db.select({ id: records.id }).from(records)
+    .innerJoin(objects, eq(records.objectId, objects.id)).where(and(
+      eq(objects.workspaceId, ctx.workspaceId),
+      objectSlug === undefined ? undefined : eq(objects.slug, objectSlug),
+    ));
 }
 
-// ─── Workspace verification ──────────────────────────────────────────
-
-/** Verify that a note belongs to a given workspace via records → objects chain. */
-export async function verifyNoteWorkspace(noteId: string, workspaceId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: notes.id })
-    .from(notes)
-    .innerJoin(records, eq(notes.recordId, records.id))
-    .innerJoin(objects, eq(records.objectId, objects.id))
-    .where(and(eq(notes.id, noteId), eq(objects.workspaceId, workspaceId)))
-    .limit(1);
-  return !!row;
-}
-
-// ─── CRUD ────────────────────────────────────────────────────────────
-
-export async function listNotes(workspaceId: string, options: { limit?: number; offset?: number } = {}) {
-  const { limit = 50, offset = 0 } = options;
-
-  // Get all records belonging to this workspace's objects
-  const workspaceObjects = await db
-    .select({ id: objects.id })
-    .from(objects)
-    .where(eq(objects.workspaceId, workspaceId));
-
-  if (workspaceObjects.length === 0) return { notes: [], total: 0 };
-
-  const objectIds = workspaceObjects.map((o) => o.id);
-
-  const workspaceRecords = await db
-    .select({ id: records.id })
-    .from(records)
-    .where(inArray(records.objectId, objectIds));
-
-  if (workspaceRecords.length === 0) return { notes: [], total: 0 };
-
-  const recordIds = workspaceRecords.map((r) => r.id);
-
-  const [noteRows, [countResult]] = await Promise.all([
-    db
-      .select()
-      .from(notes)
-      .where(inArray(notes.recordId, recordIds))
-      .orderBy(desc(notes.updatedAt))
-      .limit(limit)
-      .offset(offset),
-    db
-      .select({ count: sql<number>`count(*)` })
-      .from(notes)
-      .where(inArray(notes.recordId, recordIds)),
+export async function listNotes(ctx: ResourceContext, { limit = 50, offset = 0 } = {}) {
+  const where = inArray(notes.recordId, recordScope(ctx));
+  const [rows, [count]] = await Promise.all([
+    db.select().from(notes).where(where).orderBy(desc(notes.updatedAt)).limit(limit).offset(offset),
+    db.select({ count: sql<number>`count(*)` }).from(notes).where(where),
   ]);
-
-  // Batch-resolve display names for all records referenced by notes
-  const noteRecordIds = [...new Set(noteRows.map((n) => n.recordId))];
-  const displayMap = await batchGetRecordDisplayNames(noteRecordIds);
-
-  const enriched: NoteData[] = noteRows.map((note) => {
-    const info = displayMap.get(note.recordId);
-    return {
-      ...note,
-      recordDisplayName: info?.displayName || "Unknown",
-      objectSlug: info?.objectSlug || "",
-      objectName: info?.objectName || "",
-    };
-  });
-
-  return { notes: enriched, total: Number(countResult.count) };
+  const names = await batchGetRecordDisplayNames(rows.map((note) => note.recordId), ctx.workspaceId);
+  return {
+    notes: rows.map((note) => {
+      const info = names.get(note.recordId);
+      return { ...note, recordDisplayName: info?.displayName ?? "Unknown", objectSlug: info?.objectSlug ?? "", objectName: info?.objectName ?? "" };
+    }),
+    total: Number(count.count),
+  };
 }
 
-export async function getNotesForRecord(recordId: string) {
-  return db
-    .select()
-    .from(notes)
-    .where(eq(notes.recordId, recordId))
+export async function getNotesForRecord(ctx: ResourceContext, recordId: string, objectSlug?: string) {
+  const [row] = await db.select({ id: records.id }).from(records)
+    .where(and(eq(records.id, recordId), inArray(records.id, recordScope(ctx, objectSlug))));
+  if (!row) return null;
+  return db.select().from(notes).where(and(eq(notes.recordId, recordId), inArray(notes.recordId, recordScope(ctx, objectSlug))))
     .orderBy(desc(notes.updatedAt));
 }
 
-export async function getNote(noteId: string) {
-  const [note] = await db
-    .select()
-    .from(notes)
-    .where(eq(notes.id, noteId))
-    .limit(1);
-  return note || null;
+const noteScope = (ctx: ResourceContext, noteId: string) => and(eq(notes.id, noteId), inArray(notes.recordId, recordScope(ctx)));
+
+export async function getNote(ctx: ResourceContext, noteId: string) {
+  const [note] = await db.select().from(notes).where(noteScope(ctx, noteId));
+  return note ?? null;
 }
 
 export async function createNote(
-  recordId: string,
-  title: string,
-  content: unknown,
-  createdBy: string | null
+  ctx: ResourceContext, recordId: string, title: string, content: unknown, objectSlug?: string, store: Database = db,
 ) {
-  const [note] = await db
-    .insert(notes)
-    .values({ recordId, title, content, createdBy })
-    .returning();
-  return note;
+  const [note] = await store.insert(notes).select(
+    store.select({
+      id: sql<string>`${crypto.randomUUID()}`.as("id"),
+      recordId: records.id,
+      title: sql<string>`${title}`.as("title"),
+      content: sql`${JSON.stringify(content ?? null)}::jsonb`.as("content"),
+      createdBy: sql<string>`${ctx.userId}`.as("created_by"),
+      createdAt: sql<Date>`now()`.as("created_at"),
+      updatedAt: sql<Date>`now()`.as("updated_at"),
+    }).from(records).where(and(eq(records.id, recordId), inArray(records.id, recordScope(ctx, objectSlug)))),
+  ).returning();
+  return note ?? null;
 }
 
-export async function updateNote(
-  noteId: string,
-  updates: { title?: string; content?: unknown }
-) {
-  const [note] = await db
-    .update(notes)
-    .set({ ...updates, updatedAt: new Date() })
-    .where(eq(notes.id, noteId))
-    .returning();
-  return note;
+export async function updateNote(ctx: ResourceContext, noteId: string, updates: { title?: string; content?: unknown }) {
+  const [note] = await db.update(notes).set({ title: updates.title, content: updates.content, updatedAt: new Date() })
+    .where(noteScope(ctx, noteId)).returning();
+  return note ?? null;
 }
 
-export async function deleteNote(noteId: string) {
-  const [note] = await db
-    .delete(notes)
-    .where(eq(notes.id, noteId))
-    .returning();
-  return note;
+export async function deleteNote(ctx: ResourceContext, noteId: string) {
+  const [note] = await db.delete(notes).where(noteScope(ctx, noteId)).returning();
+  return note ?? null;
 }

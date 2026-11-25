@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthContext, unauthorized, badRequest, success } from "@/lib/api-utils";
+import { taskCreateInput } from "@/lib/task-input";
+import { getAuthContext, unauthorized, badRequest, notFound, success } from "@/lib/api-utils";
 import { listTasks, createTask } from "@/services/tasks";
 
 /** GET /api/v1/tasks — All tasks for current user in active workspace */
@@ -13,7 +14,8 @@ export async function GET(req: NextRequest) {
     const limit = Math.min(Number(searchParams.get("limit") || 50), 200);
     const offset = Number(searchParams.get("offset") || 0);
 
-    const result = await listTasks(ctx.workspaceId, ctx.userId, { showCompleted, limit, offset });
+    if (!Number.isInteger(limit) || limit < 1 || !Number.isInteger(offset) || offset < 0) return badRequest("Invalid pagination");
+    const result = await listTasks(ctx, { showCompleted, limit, offset });
 
     return success({
       tasks: result.tasks,
@@ -22,7 +24,7 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     console.error("GET /api/v1/tasks error:", err);
     return NextResponse.json(
-      { error: { code: "INTERNAL_ERROR", message: String(err) } },
+      { error: { code: "INTERNAL_ERROR", message: "Failed to list tasks" } },
       { status: 500 }
     );
   }
@@ -33,23 +35,11 @@ export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  let body: Record<string, unknown>;
+  const body = taskCreateInput.safeParse(await req.json().catch(() => null));
+  if (!body.success) return badRequest("Invalid task data");
   try {
-    body = await req.json();
-  } catch {
-    return badRequest("Invalid JSON body");
-  }
-
-  if (!body.content) return badRequest("content is required");
-
-  try {
-    const task = await createTask(body.content as string, ctx.userId, ctx.workspaceId, {
-      deadline: body.deadline as string | undefined,
-      recordIds: body.recordIds as string[] | undefined,
-      assigneeIds: body.assigneeIds as string[] | undefined,
-    });
-
-    return success(task, 201);
+    const task = await createTask(ctx, body.data);
+    return task ? success(task, 201) : notFound("Linked resource not found");
   } catch (err) {
     console.error("Failed to create task:", err);
     return NextResponse.json(

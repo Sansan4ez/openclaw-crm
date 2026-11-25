@@ -1,6 +1,7 @@
 import { db } from "@/db";
 import { records, objects, attributes, recordValues } from "@/db/schema";
-import { and, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
+import type { Database } from "@/lib/resource-context";
 import { extractPersonalName } from "@/lib/display-name";
 
 export interface RecordDisplayInfo {
@@ -15,7 +16,9 @@ export interface RecordDisplayInfo {
  * the old per-record helpers that caused N+1 issues.
  */
 export async function batchGetRecordDisplayNames(
-  recordIds: string[]
+  recordIds: string[],
+  workspaceId?: string,
+  store: Database = db,
 ): Promise<Map<string, RecordDisplayInfo>> {
   const result = new Map<string, RecordDisplayInfo>();
   if (recordIds.length === 0) return result;
@@ -23,10 +26,11 @@ export async function batchGetRecordDisplayNames(
   const uniqueIds = [...new Set(recordIds)];
 
   // 1. Batch get records → collect objectIds
-  const recordRows = await db
+  const recordRows = await store
     .select({ id: records.id, objectId: records.objectId })
     .from(records)
-    .where(inArray(records.id, uniqueIds));
+    .innerJoin(objects, eq(records.objectId, objects.id))
+    .where(and(inArray(records.id, uniqueIds), workspaceId === undefined ? undefined : eq(objects.workspaceId, workspaceId)));
 
   if (recordRows.length === 0) {
     for (const id of uniqueIds) {
@@ -40,11 +44,11 @@ export async function batchGetRecordDisplayNames(
 
   // 2. Batch get objects + attributes in parallel
   const [objectRows, attrRows] = await Promise.all([
-    db
+    store
       .select({ id: objects.id, slug: objects.slug, singularName: objects.singularName })
       .from(objects)
       .where(inArray(objects.id, objectIds)),
-    db
+    store
       .select({
         id: attributes.id,
         objectId: attributes.objectId,
@@ -71,7 +75,7 @@ export async function batchGetRecordDisplayNames(
 
   let nameValues: { recordId: string; attributeId: string; textValue: string | null; jsonValue: unknown }[] = [];
   if (nameAttrIds.length > 0 && foundRecordIds.length > 0) {
-    nameValues = await db
+    nameValues = await store
       .select({
         recordId: recordValues.recordId,
         attributeId: recordValues.attributeId,
@@ -93,7 +97,8 @@ export async function batchGetRecordDisplayNames(
     { textValue: string | null; jsonValue: unknown; attributeId: string }
   >();
   for (const v of nameValues) {
-    nameValueByRecord.set(v.recordId, v);
+    const objectId = recordObjectMap.get(v.recordId);
+    if (objectId && nameAttrByObject.get(objectId)?.id === v.attributeId) nameValueByRecord.set(v.recordId, v);
   }
 
   // 5. Resolve display names

@@ -4,11 +4,13 @@ import {
   messages,
   objects,
 } from "@/db/schema";
-import { eq, desc, asc } from "drizzle-orm";
+import { eq, and, inArray, desc, asc } from "drizzle-orm";
 import type { AuthContext } from "@/lib/api-utils";
 import { allowsScope, toolPolicies } from "@/lib/api-policy";
+import type { Database, ResourceContext } from "@/lib/resource-context";
+import { taskCreateInput } from "@/lib/task-input";
 import { globalSearch } from "./search";
-import { listObjects, getObjectBySlug, getObjectWithAttributes } from "./objects";
+import { listObjects, getObjectWithAttributes } from "./objects";
 import { listRecords, getRecord, createRecord, updateRecord, deleteRecord } from "./records";
 import { listTasks, createTask } from "./tasks";
 import { getNotesForRecord, createNote } from "./notes";
@@ -23,7 +25,7 @@ interface AIConfig {
 
 export interface ToolHandler {
   requiresConfirmation: boolean;
-  execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
+  execute: (args: Record<string, unknown>, ctx: ToolContext, store?: Database) => Promise<unknown>;
 }
 
 type ToolContext = AuthContext;
@@ -296,8 +298,10 @@ export const toolDefinitions = [
 
 // ─── Tool Handlers ───────────────────────────────────────────────────
 
-async function resolveObjectId(slug: string, workspaceId: string): Promise<string | null> {
-  const obj = await getObjectBySlug(workspaceId, slug);
+async function resolveObjectId(slug: unknown, workspaceId: string, store: Database = db): Promise<string | null> {
+  if (typeof slug !== "string") return null;
+  const query = store.select({ id: objects.id }).from(objects).where(and(eq(objects.workspaceId, workspaceId), eq(objects.slug, slug))).limit(1);
+  const [obj] = store === db ? await query : await query.for("share");
   return obj?.id ?? null;
 }
 
@@ -353,7 +357,7 @@ const toolHandlers: Record<string, ToolHandler> = {
   list_tasks: {
     requiresConfirmation: false,
     async execute(args, ctx) {
-      const result = await listTasks(ctx.workspaceId, ctx.userId, {
+      const result = await listTasks(ctx, {
         showCompleted: (args.show_completed as boolean) || false,
         limit: (args.limit as number) || 20,
       });
@@ -363,9 +367,9 @@ const toolHandlers: Record<string, ToolHandler> = {
 
   get_notes_for_record: {
     requiresConfirmation: false,
-    async execute(args) {
-      const notes = await getNotesForRecord(args.record_id as string);
-      return { notes, count: notes.length };
+    async execute(args, ctx) {
+      const notes = typeof args.record_id === "string" ? await getNotesForRecord(ctx, args.record_id) : null;
+      return notes ? { notes, count: notes.length } : { error: "Record not found" };
     },
   },
 
@@ -379,36 +383,32 @@ const toolHandlers: Record<string, ToolHandler> = {
 
   list_list_entries: {
     requiresConfirmation: false,
-    async execute(args) {
-      const result = await listListEntries(args.list_id as string, {
-        limit: (args.limit as number) || 20,
-        offset: (args.offset as number) || 0,
-      });
-      return { entries: result.entries, total: result.total };
+    async execute(args, ctx) {
+      if (typeof args.list_id !== "string") return { error: "Invalid list ID" };
+      const limit = typeof args.limit === "number" && Number.isInteger(args.limit) ? Math.max(1, Math.min(args.limit, 200)) : 20;
+      const offset = typeof args.offset === "number" && Number.isInteger(args.offset) ? Math.max(0, args.offset) : 0;
+      return await listListEntries(ctx, args.list_id, { limit, offset }) ?? { error: "List not found" };
     },
   },
 
   create_record: {
     requiresConfirmation: true,
-    async execute(args, ctx) {
-      const objectId = await resolveObjectId(args.object_slug as string, ctx.workspaceId);
-      if (!objectId) return { error: `Object "${args.object_slug}" not found` };
-      const record = await createRecord(objectId, args.values as Record<string, unknown>, ctx.userId);
+    async execute(args, ctx, store) {
+      const objectId = await resolveObjectId(args.object_slug, ctx.workspaceId, store);
+      if (!objectId) return { error: "Object not found" };
+      if (!args.values || typeof args.values !== "object" || Array.isArray(args.values)) return { error: "Invalid record values" };
+      const record = await createRecord(objectId, args.values as Record<string, unknown>, ctx.userId, store);
       return record;
     },
   },
 
   update_record: {
     requiresConfirmation: true,
-    async execute(args, ctx) {
-      const objectId = await resolveObjectId(args.object_slug as string, ctx.workspaceId);
-      if (!objectId) return { error: `Object "${args.object_slug}" not found` };
-      const record = await updateRecord(
-        objectId,
-        args.record_id as string,
-        args.values as Record<string, unknown>,
-        ctx.userId
-      );
+    async execute(args, ctx, store) {
+      const objectId = await resolveObjectId(args.object_slug, ctx.workspaceId, store);
+      if (!objectId) return { error: "Object not found" };
+      if (typeof args.record_id !== "string" || !args.values || typeof args.values !== "object" || Array.isArray(args.values)) return { error: "Invalid record arguments" };
+      const record = await updateRecord(objectId, args.record_id, args.values as Record<string, unknown>, ctx.userId, store);
       if (!record) return { error: "Record not found" };
       return record;
     },
@@ -416,10 +416,10 @@ const toolHandlers: Record<string, ToolHandler> = {
 
   delete_record: {
     requiresConfirmation: true,
-    async execute(args, ctx) {
-      const objectId = await resolveObjectId(args.object_slug as string, ctx.workspaceId);
-      if (!objectId) return { error: `Object "${args.object_slug}" not found` };
-      const result = await deleteRecord(objectId, args.record_id as string);
+    async execute(args, ctx, store) {
+      const objectId = await resolveObjectId(args.object_slug, ctx.workspaceId, store);
+      if (!objectId || typeof args.record_id !== "string") return { error: "Record not found" };
+      const result = await deleteRecord(objectId, args.record_id, store);
       if (!result) return { error: "Record not found" };
       return { deleted: true, id: args.record_id };
     },
@@ -427,38 +427,54 @@ const toolHandlers: Record<string, ToolHandler> = {
 
   create_task: {
     requiresConfirmation: true,
-    async execute(args, ctx) {
-      const task = await createTask(args.content as string, ctx.userId, ctx.workspaceId, {
-        deadline: args.deadline as string | undefined,
-        recordIds: args.record_ids as string[] | undefined,
-        assigneeIds: [ctx.userId],
-      });
-      return task;
+    async execute(args, ctx, store) {
+      const input = taskCreateInput.safeParse({ content: args.content, deadline: args.deadline, recordIds: args.record_ids, assigneeIds: [ctx.userId] });
+      if (!input.success) return { error: "Invalid task arguments" };
+      return await createTask(ctx, input.data, store) ?? { error: "Linked resource not found" };
     },
   },
 
   create_note: {
     requiresConfirmation: true,
-    async execute(args, ctx) {
+    async execute(args, ctx, store) {
+      if (typeof args.record_id !== "string" || typeof args.title !== "string" ||
+          (args.content !== undefined && typeof args.content !== "string")) return { error: "Invalid note arguments" };
       const content = args.content
-        ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: args.content as string }] }] }
+        ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: args.content }] }] }
         : undefined;
-      const note = await createNote(args.record_id as string, args.title as string, content, ctx.userId);
-      return note;
+      return await createNote(ctx, args.record_id, args.title, content, undefined, store) ?? { error: "Record not found" };
     },
   },
 };
 
 // ─── Message Helpers ─────────────────────────────────────────────────
 
-export async function buildConversationMessages(conversationId: string): Promise<OpenRouterMessage[]> {
-  const rows = await db
-    .select()
-    .from(messages)
-    .where(eq(messages.conversationId, conversationId))
-    .orderBy(asc(messages.createdAt));
+export async function buildConversationMessages(ctx: ResourceContext, conversationId: string): Promise<OpenRouterMessage[]> {
+  const rows = await getConversationMessages(ctx, conversationId);
 
-  return rows.map((msg) => {
+  // Don't send abandoned or legacy pending calls without a matching result to the provider.
+  return rows.filter((msg, index) => {
+    if (msg.role === "assistant" && Array.isArray(msg.toolCalls) && msg.toolCalls.length) {
+      const results = new Set<string>();
+      for (let i = index + 1; i < rows.length && rows[i].role === "tool"; i++) {
+        if (rows[i].toolCallId) results.add(rows[i].toolCallId!);
+      }
+      return (msg.toolCalls as ToolCall[]).every((call) => results.has(call.id));
+    }
+    if (msg.role === "tool") {
+      let start = index - 1;
+      while (start >= 0 && rows[start].role === "tool") start--;
+      const calls = rows[start]?.toolCalls;
+      if (!Array.isArray(calls)) return false;
+      const results = new Set<string>();
+      for (let i = start + 1; i < rows.length && rows[i].role === "tool"; i++) {
+        if (rows[i].toolCallId) results.add(rows[i].toolCallId!);
+      }
+      return (calls as ToolCall[]).some((call) => call.id === msg.toolCallId) &&
+        (calls as ToolCall[]).every((call) => results.has(call.id));
+    }
+    return true;
+  }).map((msg) => {
     const base: OpenRouterMessage = {
       role: msg.role as OpenRouterMessage["role"],
     };
@@ -481,9 +497,9 @@ export async function saveMessage(
     toolCallId?: string;
     toolName?: string;
     metadata?: unknown;
-  } = {}
+  } = {}, store: Database = db,
 ) {
-  const [msg] = await db
+  const [msg] = await store
     .insert(messages)
     .values({
       conversationId,
@@ -537,7 +553,7 @@ export async function listConversations(userId: string, workspaceId: string) {
   return db
     .select()
     .from(conversations)
-    .where(eq(conversations.userId, userId))
+    .where(and(eq(conversations.userId, userId), eq(conversations.workspaceId, workspaceId)))
     .orderBy(desc(conversations.updatedAt));
 }
 
@@ -559,51 +575,45 @@ export async function createConversation(
   return conv;
 }
 
-export async function getConversation(conversationId: string, userId: string) {
+export const conversationScope = (ctx: ResourceContext, id: string) => and(
+  eq(conversations.id, id), eq(conversations.userId, ctx.userId), eq(conversations.workspaceId, ctx.workspaceId),
+);
+
+export async function getConversation(ctx: ResourceContext, conversationId: string) {
   const [conv] = await db
     .select()
     .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-
-  if (!conv || conv.userId !== userId) return null;
-  return conv;
+    .where(conversationScope(ctx, conversationId)).limit(1);
+  return conv ?? null;
 }
 
 export async function updateConversation(
-  conversationId: string,
-  userId: string,
-  updates: { title?: string; model?: string }
+  ctx: ResourceContext, conversationId: string, updates: { title?: string; model?: string },
 ) {
-  const conv = await getConversation(conversationId, userId);
-  if (!conv) return null;
 
   const [updated] = await db
     .update(conversations)
-    .set({ ...updates, updatedAt: new Date() })
-    .where(eq(conversations.id, conversationId))
+    .set({ title: updates.title, model: updates.model, updatedAt: new Date() })
+    .where(conversationScope(ctx, conversationId))
     .returning();
 
   return updated;
 }
 
-export async function deleteConversation(conversationId: string, userId: string) {
-  const conv = await getConversation(conversationId, userId);
-  if (!conv) return null;
+export async function deleteConversation(ctx: ResourceContext, conversationId: string) {
 
   const [deleted] = await db
     .delete(conversations)
-    .where(eq(conversations.id, conversationId))
+    .where(conversationScope(ctx, conversationId))
     .returning();
 
   return deleted;
 }
 
-export async function getConversationMessages(conversationId: string) {
-  return db
-    .select()
-    .from(messages)
-    .where(eq(messages.conversationId, conversationId))
+export async function getConversationMessages(ctx: ResourceContext, conversationId: string) {
+  return db.select().from(messages)
+    .where(inArray(messages.conversationId, db.select({ id: conversations.id }).from(conversations)
+      .where(conversationScope(ctx, conversationId))))
     .orderBy(asc(messages.createdAt));
 }
 
@@ -627,6 +637,7 @@ export async function callOpenRouter(
       model: config.model,
       messages,
       tools: toolDefinitions.filter((tool) => getToolHandler(tool.function.name, ctx)),
+      parallel_tool_calls: false,
       stream,
     }),
   });

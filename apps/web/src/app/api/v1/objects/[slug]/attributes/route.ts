@@ -7,11 +7,7 @@ import {
   updateAttribute,
   deleteAttribute,
   createSelectOption,
-  updateSelectOption,
-  deleteSelectOption,
   createStatus,
-  updateStatus,
-  deleteStatus,
 } from "@/services/attributes";
 import { ATTRIBUTE_TYPES } from "@openclaw-crm/shared";
 
@@ -26,7 +22,7 @@ export async function GET(
   const obj = await getObjectBySlug(ctx.workspaceId, slug);
   if (!obj) return notFound("Object not found");
 
-  const data = await listAttributes(obj.id);
+  const data = await listAttributes({ workspaceId: ctx.workspaceId, slug });
   return success(data);
 }
 
@@ -38,9 +34,7 @@ export async function POST(
   if (!ctx) return unauthorized();
 
   const { slug: objectSlug } = await params;
-  const obj = await getObjectBySlug(ctx.workspaceId, objectSlug);
-  if (!obj) return notFound("Object not found");
-
+  const parent = { workspaceId: ctx.workspaceId, slug: objectSlug };
   const body = await req.json();
   const { slug, title, type, config, isRequired, isUnique, isMultiselect, options, statuses: statusList } = body;
 
@@ -53,7 +47,7 @@ export async function POST(
   }
 
   try {
-    const attr = await createAttribute(obj.id, {
+    const attr = await createAttribute(parent, {
       slug,
       title,
       type,
@@ -63,17 +57,18 @@ export async function POST(
       isMultiselect,
     });
 
+    if (!attr) return notFound("Object not found");
     // Create initial options for select attributes
     if (type === "select" && Array.isArray(options)) {
       for (const opt of options) {
-        await createSelectOption(attr.id, { title: opt.title, color: opt.color });
+        await createSelectOption(parent, attr.id, { title: opt.title, color: opt.color });
       }
     }
 
     // Create initial statuses for status attributes
     if (type === "status" && Array.isArray(statusList)) {
       for (const s of statusList) {
-        await createStatus(attr.id, {
+        await createStatus(parent, attr.id, {
           title: s.title,
           color: s.color,
           isActive: s.isActive,
@@ -106,7 +101,7 @@ export async function PATCH(
   }
 
   try {
-    const updated = await updateAttribute(attributeId, input);
+    const updated = await updateAttribute({ workspaceId: ctx.workspaceId, slug: (await params).slug }, attributeId, input);
     if (!updated) return notFound("Attribute not found");
     return success(updated);
   } catch (e: any) {
@@ -132,7 +127,7 @@ export async function DELETE(
   }
 
   try {
-    const deleted = await deleteAttribute(attributeId);
+    const deleted = await deleteAttribute({ workspaceId: ctx.workspaceId, slug: (await params).slug }, attributeId);
     if (!deleted) return notFound("Attribute not found");
     return success(deleted);
   } catch (e: any) {

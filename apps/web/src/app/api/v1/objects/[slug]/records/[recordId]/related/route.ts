@@ -18,8 +18,8 @@ export async function GET(
   if (!record) return notFound("Record not found");
 
   const [related, forward] = await Promise.all([
-    getRelatedRecords(recordId),
-    getForwardReferences(recordId),
+    getRelatedRecords(recordId, ctx.workspaceId),
+    getForwardReferences(recordId, ctx.workspaceId),
   ]);
 
   return success({ related, forward });
