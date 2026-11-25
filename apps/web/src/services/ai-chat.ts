@@ -2,7 +2,6 @@ import { db } from "@/db";
 import {
   conversations,
   messages,
-  workspaces,
   objects,
 } from "@/db/schema";
 import { eq, desc, asc } from "drizzle-orm";
@@ -18,11 +17,6 @@ import { listLists, listListEntries } from "./lists";
 interface AIConfig {
   apiKey: string;
   model: string;
-}
-
-interface WorkspaceSettings {
-  openrouterApiKey?: string;
-  openrouterModel?: string;
 }
 
 export interface ToolHandler {
@@ -54,24 +48,7 @@ interface ToolCall {
 
 // ─── Config ──────────────────────────────────────────────────────────
 
-export async function getAIConfig(workspaceId: string): Promise<AIConfig | null> {
-  const [workspace] = await db
-    .select({ settings: workspaces.settings })
-    .from(workspaces)
-    .where(eq(workspaces.id, workspaceId))
-    .limit(1);
-
-  const settings = (workspace?.settings ?? {}) as WorkspaceSettings;
-
-  // Workspace setting > env var
-  const apiKey = settings.openrouterApiKey || process.env.OPENROUTER_API_KEY;
-  if (!apiKey) return null;
-
-  return {
-    apiKey,
-    model: settings.openrouterModel || process.env.OPENROUTER_MODEL || "anthropic/claude-sonnet-4",
-  };
-}
+export { getAIConfig } from "./ai-settings";
 
 // ─── System Prompt ───────────────────────────────────────────────────
 
@@ -521,6 +498,7 @@ export async function saveMessage(
 export async function generateTitle(apiKey: string, model: string, userMessage: string): Promise<string> {
   try {
     const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      redirect: "error",
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -633,6 +611,7 @@ export async function callOpenRouter(
   stream = true
 ) {
   return fetch("https://openrouter.ai/api/v1/chat/completions", {
+    redirect: "error",
     method: "POST",
     headers: {
       Authorization: `Bearer ${config.apiKey}`,
