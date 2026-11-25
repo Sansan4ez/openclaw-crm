@@ -1,110 +1,43 @@
-import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, forbidden, type AuthContext } from "@/lib/api-utils";
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getAuthContext, unauthorized, badRequest, forbidden, notFound, success, type AuthContext } from "@/lib/api-utils";
+import { decideTool } from "@/services/chat-decisions";
 import {
   getAIConfig,
   buildSystemPrompt,
   buildConversationMessages,
   saveMessage,
-  getConversation,
   getToolHandler,
   callOpenRouter,
 } from "@/services/ai-chat";
 import { db } from "@/db";
-import { messages, conversations } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { toolDecisions } from "@/db/schema";
 
 export const maxDuration = 60;
 
-interface PendingToolCall {
-  id: string;
-  name: string;
-  arguments: string;
-  status: string;
-}
+const inputSchema = z.object({ conversationId: z.string().min(1), messageId: z.string().min(1), toolCallId: z.string().min(1), approved: z.boolean() }).strict();
 
 export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  const body = await req.json();
-  const { conversationId, messageId, toolCallId, approved } = body as {
-    conversationId: string;
-    messageId: string;
-    toolCallId: string;
-    approved: boolean;
-  };
-
-  if (!conversationId || !messageId || !toolCallId || approved === undefined) {
-    return badRequest("conversationId, messageId, toolCallId, and approved are required");
-  }
-
-  const conv = await getConversation(conversationId, ctx.userId);
-  if (!conv) return badRequest("Conversation not found");
-
+  const input = inputSchema.safeParse(await req.json().catch(() => null));
+  if (!input.success) return badRequest("Invalid tool decision");
+  const { conversationId } = input.data;
   const config = await getAIConfig(ctx.workspaceId);
-  if (!config) return badRequest("AI not configured");
+  const decision = await decideTool(ctx, input.data, Boolean(config));
+  if (decision.status === "unauthorized") return unauthorized();
+  if (decision.status === "forbidden") return forbidden();
+  if (decision.status === "missing") return notFound("Tool call not found");
+  if (decision.status === "conflict") return NextResponse.json({ error: { code: "CONFLICT", message: "Tool call already decided" } }, { status: 409 });
+  if (decision.status === "replay") return success({ result: decision.result, replayed: true });
+  if (decision.status === "disabled") return badRequest("AI is disabled for this workspace");
+  if (!config) return success({ result: decision.result });
+  const toolCtx = decision.context;
 
-  // Get the assistant message with pending tool calls
-  const [assistantMsg] = await db
-    .select()
-    .from(messages)
-    .where(eq(messages.id, messageId))
-    .limit(1);
-
-  if (!assistantMsg) return badRequest("Message not found");
-
-  const metadata = assistantMsg.metadata as { pendingToolCalls?: PendingToolCall[] } | null;
-  const pending = metadata?.pendingToolCalls?.find((tc) => tc.id === toolCallId);
-  if (!pending) return badRequest("Tool call not found");
-
-  const toolCtx = ctx;
-  const handler = getToolHandler(pending.name, toolCtx);
-  if (!handler?.requiresConfirmation) return forbidden();
-
-  let resultStr: string;
-
-  if (approved) {
-    // Execute the tool
-    let parsedArgs: Record<string, unknown> = {};
-    try {
-      parsedArgs = JSON.parse(pending.arguments);
-    } catch {}
-
-    try {
-      const result = await handler.execute(parsedArgs, toolCtx);
-      resultStr = JSON.stringify(result);
-    } catch (e) {
-      resultStr = JSON.stringify({ error: e instanceof Error ? e.message : "Execution failed" });
-    }
-  } else {
-    resultStr = JSON.stringify({ rejected: true, message: "User rejected this action." });
-  }
-
-  // Update pending status
-  const updatedPending = metadata?.pendingToolCalls?.map((tc) =>
-    tc.id === toolCallId ? { ...tc, status: approved ? "approved" : "rejected" } : tc
-  );
-  await db
-    .update(messages)
-    .set({ metadata: { ...metadata, pendingToolCalls: updatedPending } })
-    .where(eq(messages.id, messageId));
-
-  // Save tool result message
-  await saveMessage(conversationId, "tool", {
-    content: resultStr,
-    toolCallId: pending.id,
-    toolName: pending.name,
-  });
-
-  // Update conversation timestamp
-  await db
-    .update(conversations)
-    .set({ updatedAt: new Date() })
-    .where(eq(conversations.id, conversationId));
-
-  // Continue streaming with OpenRouter
+  // Continue streaming only after the decision and CRM mutation have committed.
   const systemPrompt = await buildSystemPrompt(ctx.workspaceId);
-  const historyMessages = await buildConversationMessages(conversationId);
+  const historyMessages = await buildConversationMessages(ctx, conversationId);
   const openRouterMessages = [
     { role: "system" as const, content: systemPrompt },
     ...historyMessages,
@@ -208,6 +141,7 @@ async function streamContinuation(
   }
 
   if (toolCalls.length > 0) {
+    toolCalls = toolCalls.slice(0, 1);
     const assistantMsg = await saveMessage(conversationId, "assistant", {
       content: fullContent || null,
       toolCalls: toolCalls,
@@ -215,22 +149,17 @@ async function streamContinuation(
 
     for (const tc of toolCalls) {
       const handler = getToolHandler(tc.function.name, toolCtx);
-      if (!handler) continue;
+      if (!handler) {
+        const content = JSON.stringify({ error: "Tool unavailable" });
+        await saveMessage(conversationId, "tool", { content, toolCallId: tc.id, toolName: tc.function.name });
+        openRouterMessages.push({ role: "assistant", content: fullContent || null, tool_calls: toolCalls });
+        openRouterMessages.push({ role: "tool", content, tool_call_id: tc.id, name: tc.function.name });
+        continue;
+      }
 
       if (handler.requiresConfirmation) {
-        let parsedArgs: Record<string, unknown> = {};
-        try { parsedArgs = JSON.parse(tc.function.arguments); } catch {}
-
-        await db.update(messages).set({
-          metadata: {
-            pendingToolCalls: toolCalls.map((t) => ({
-              id: t.id,
-              name: t.function.name,
-              arguments: t.function.arguments,
-              status: "pending",
-            })),
-          },
-        }).where(eq(messages.id, assistantMsg.id));
+        const parsedArgs = z.record(z.string(), z.unknown()).parse(JSON.parse(tc.function.arguments));
+        await db.insert(toolDecisions).values({ messageId: assistantMsg.id, toolCallId: tc.id, name: tc.function.name, args: parsedArgs });
 
         controller.enqueue(encoder.encode(
           `data: ${JSON.stringify({
@@ -258,7 +187,7 @@ async function streamContinuation(
         openRouterMessages.push({ role: "assistant", content: fullContent || null, tool_calls: toolCalls as unknown[] });
         openRouterMessages.push({ role: "tool", content: resultStr, tool_call_id: tc.id, name: tc.function.name });
       } catch (e) {
-        const errStr = JSON.stringify({ error: e instanceof Error ? e.message : "Failed" });
+        const errStr = JSON.stringify({ error: "Tool failed" });
         await saveMessage(conversationId, "tool", { content: errStr, toolCallId: tc.id, toolName: tc.function.name });
         openRouterMessages.push({ role: "assistant", content: fullContent || null, tool_calls: toolCalls as unknown[] });
         openRouterMessages.push({ role: "tool", content: errStr, tool_call_id: tc.id, name: tc.function.name });

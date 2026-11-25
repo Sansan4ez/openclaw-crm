@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, success } from "@/lib/api-utils";
-import { removeListEntry, updateEntryValues, verifyListWorkspace } from "@/services/lists";
+import { z } from "zod";
+import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
+import { removeListEntry, updateEntryValues } from "@/services/lists";
 
 /** PATCH /api/v1/lists/[listId]/entries/[entryId] — Update entry values */
 export async function PATCH(
@@ -11,15 +12,9 @@ export async function PATCH(
   if (!ctx) return unauthorized();
 
   const { listId, entryId } = await params;
-  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) {
-    return notFound("List not found");
-  }
-
-  const body = await req.json();
-
-  if (body.values) {
-    await updateEntryValues(entryId, listId, body.values, ctx.userId);
-  }
+  const body = z.object({ values: z.record(z.string(), z.unknown()) }).safeParse(await req.json().catch(() => null));
+  if (!body.success) return badRequest("Invalid entry values");
+  if (!await updateEntryValues(ctx, listId, entryId, body.data.values)) return notFound("Entry not found");
 
   return success({ updated: true });
 }
@@ -32,13 +27,8 @@ export async function DELETE(
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  const { listId } = await params;
-  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) {
-    return notFound("List not found");
-  }
-
-  const { entryId } = await params;
-  const entry = await removeListEntry(entryId);
+  const { listId, entryId } = await params;
+  const entry = await removeListEntry(ctx, listId, entryId);
   if (!entry) return notFound("Entry not found");
 
   return success({ deleted: true });

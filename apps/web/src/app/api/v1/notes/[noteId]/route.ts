@@ -1,61 +1,30 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, success } from "@/lib/api-utils";
-import { getNote, updateNote, deleteNote, verifyNoteWorkspace } from "@/services/notes";
+import { z } from "zod";
+import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
+import { getNote, updateNote, deleteNote } from "@/services/notes";
 
-/** GET /api/v1/notes/[noteId] */
-export async function GET(
-  req: NextRequest,
-  { params }: { params: Promise<{ noteId: string }> }
-) {
+type Params = { params: Promise<{ noteId: string }> };
+
+export async function GET(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
-
-  const { noteId } = await params;
-  if (!(await verifyNoteWorkspace(noteId, ctx.workspaceId))) {
-    return notFound("Note not found");
-  }
-
-  const note = await getNote(noteId);
-  if (!note) return notFound("Note not found");
-
-  return success(note);
+  const note = await getNote(ctx, (await params).noteId);
+  return note ? success(note) : notFound("Note not found");
 }
 
-/** PATCH /api/v1/notes/[noteId] */
-export async function PATCH(
-  req: NextRequest,
-  { params }: { params: Promise<{ noteId: string }> }
-) {
+export async function PATCH(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
-
-  const { noteId } = await params;
-  if (!(await verifyNoteWorkspace(noteId, ctx.workspaceId))) {
-    return notFound("Note not found");
-  }
-
-  const body = await req.json();
-  const note = await updateNote(noteId, body);
-  if (!note) return notFound("Note not found");
-
-  return success(note);
+  const payload = z.object({ title: z.string().optional(), content: z.unknown().optional() }).strict()
+    .safeParse(await req.json().catch(() => null));
+  if (!payload.success || Object.keys(payload.data).length === 0) return badRequest("Provide note title or content");
+  const note = await updateNote(ctx, (await params).noteId, payload.data);
+  return note ? success(note) : notFound("Note not found");
 }
 
-/** DELETE /api/v1/notes/[noteId] */
-export async function DELETE(
-  req: NextRequest,
-  { params }: { params: Promise<{ noteId: string }> }
-) {
+export async function DELETE(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
-
-  const { noteId } = await params;
-  if (!(await verifyNoteWorkspace(noteId, ctx.workspaceId))) {
-    return notFound("Note not found");
-  }
-
-  const note = await deleteNote(noteId);
-  if (!note) return notFound("Note not found");
-
-  return success({ deleted: true });
+  const note = await deleteNote(ctx, (await params).noteId);
+  return note ? success({ deleted: true }) : notFound("Note not found");
 }

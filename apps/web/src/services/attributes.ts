@@ -1,13 +1,13 @@
 import { db } from "@/db";
-import { attributes, selectOptions, statuses } from "@/db/schema";
-import { eq, and, max } from "drizzle-orm";
+import { attributes, selectOptions, statuses, objects } from "@/db/schema";
+import { eq, and, max, inArray } from "drizzle-orm";
 import type { AttributeType } from "@openclaw-crm/shared";
 
-export async function listAttributes(objectId: string) {
+export async function listAttributes(parent: AttributeParent) {
   const attrs = await db
     .select()
     .from(attributes)
-    .where(eq(attributes.objectId, objectId))
+    .where(attributeScope(parent))
     .orderBy(attributes.sortOrder);
 
   return Promise.all(
@@ -33,23 +33,19 @@ export async function listAttributes(objectId: string) {
   );
 }
 
-export async function getAttributeById(id: string) {
-  const rows = await db.select().from(attributes).where(eq(attributes.id, id)).limit(1);
-  return rows[0] ?? null;
-}
+export type AttributeParent = { workspaceId: string; slug: string };
+const attributeScope = ({ workspaceId, slug }: AttributeParent) => inArray(attributes.objectId,
+  db.select({ id: objects.id }).from(objects).where(and(eq(objects.workspaceId, workspaceId), eq(objects.slug, slug))));
+const childScope = (parent: AttributeParent, type: 'select' | 'status') => db.select({ id: attributes.id }).from(attributes)
+  .where(and(attributeScope(parent), eq(attributes.type, type)));
 
-export async function getAttributeBySlug(objectId: string, slug: string) {
-  const rows = await db
-    .select()
-    .from(attributes)
-    .where(and(eq(attributes.objectId, objectId), eq(attributes.slug, slug)))
-    .limit(1);
-
+export async function getAttributeById(parent: AttributeParent, id: string) {
+  const rows = await db.select().from(attributes).where(and(eq(attributes.id, id), attributeScope(parent))).limit(1);
   return rows[0] ?? null;
 }
 
 export async function createAttribute(
-  objectId: string,
+  parent: AttributeParent,
   input: {
     slug: string;
     title: string;
@@ -60,6 +56,10 @@ export async function createAttribute(
     isMultiselect?: boolean;
   }
 ) {
+  const [object] = await db.select({ id: objects.id }).from(objects)
+    .where(and(eq(objects.workspaceId, parent.workspaceId), eq(objects.slug, parent.slug)));
+  if (!object) return null;
+  const objectId = object.id;
   // Get next sort order
   const [result] = await db
     .select({ maxOrder: max(attributes.sortOrder) })
@@ -88,7 +88,7 @@ export async function createAttribute(
 }
 
 export async function updateAttribute(
-  id: string,
+  parent: AttributeParent, id: string,
   input: {
     title?: string;
     config?: Record<string, unknown>;
@@ -98,9 +98,6 @@ export async function updateAttribute(
     sortOrder?: number;
   }
 ) {
-  const attr = await getAttributeById(id);
-  if (!attr) return null;
-
   const [updated] = await db
     .update(attributes)
     .set({
@@ -111,37 +108,38 @@ export async function updateAttribute(
       ...(input.isMultiselect !== undefined && { isMultiselect: input.isMultiselect }),
       ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
     })
-    .where(eq(attributes.id, id))
+    .where(and(eq(attributes.id, id), attributeScope(parent)))
     .returning();
 
   return updated;
 }
 
-export async function deleteAttribute(id: string) {
-  const attr = await getAttributeById(id);
+export async function deleteAttribute(parent: AttributeParent, id: string) {
+  const attr = await getAttributeById(parent, id);
   if (!attr) return null;
   if (attr.isSystem) {
     throw new Error("Cannot delete system attributes");
   }
 
-  await db.delete(attributes).where(eq(attributes.id, id));
-  return attr;
+  const [deleted] = await db.delete(attributes).where(and(eq(attributes.id, id), attributeScope(parent), eq(attributes.isSystem, false))).returning();
+  return deleted ?? null;
 }
 
 // --- Select Options ---
 
-export async function listSelectOptions(attributeId: string) {
+export async function listSelectOptions(parent: AttributeParent, attributeId: string) {
   return db
     .select()
     .from(selectOptions)
-    .where(eq(selectOptions.attributeId, attributeId))
+    .where(and(eq(selectOptions.attributeId, attributeId), inArray(selectOptions.attributeId, childScope(parent, 'select'))))
     .orderBy(selectOptions.sortOrder);
 }
 
 export async function createSelectOption(
-  attributeId: string,
+  parent: AttributeParent, attributeId: string,
   input: { title: string; color?: string }
 ) {
+  if ((await getAttributeById(parent, attributeId))?.type !== 'select') return null;
   const [result] = await db
     .select({ maxOrder: max(selectOptions.sortOrder) })
     .from(selectOptions)
@@ -163,7 +161,7 @@ export async function createSelectOption(
 }
 
 export async function updateSelectOption(
-  id: string,
+  parent: AttributeParent, id: string,
   input: { title?: string; color?: string; sortOrder?: number }
 ) {
   const [updated] = await db
@@ -173,32 +171,29 @@ export async function updateSelectOption(
       ...(input.color !== undefined && { color: input.color }),
       ...(input.sortOrder !== undefined && { sortOrder: input.sortOrder }),
     })
-    .where(eq(selectOptions.id, id))
+    .where(and(eq(selectOptions.id, id), inArray(selectOptions.attributeId, childScope(parent, 'select'))))
     .returning();
 
   return updated ?? null;
 }
 
-export async function deleteSelectOption(id: string) {
-  const rows = await db.select().from(selectOptions).where(eq(selectOptions.id, id)).limit(1);
-  if (rows.length === 0) return null;
-
-  await db.delete(selectOptions).where(eq(selectOptions.id, id));
-  return rows[0];
+export async function deleteSelectOption(parent: AttributeParent, id: string) {
+  const [deleted] = await db.delete(selectOptions).where(and(eq(selectOptions.id, id), inArray(selectOptions.attributeId, childScope(parent, 'select')))).returning();
+  return deleted ?? null;
 }
 
 // --- Statuses ---
 
-export async function listStatuses(attributeId: string) {
+export async function listStatuses(parent: AttributeParent, attributeId: string) {
   return db
     .select()
     .from(statuses)
-    .where(eq(statuses.attributeId, attributeId))
+    .where(and(eq(statuses.attributeId, attributeId), inArray(statuses.attributeId, childScope(parent, 'status'))))
     .orderBy(statuses.sortOrder);
 }
 
 export async function createStatus(
-  attributeId: string,
+  parent: AttributeParent, attributeId: string,
   input: {
     title: string;
     color?: string;
@@ -206,6 +201,7 @@ export async function createStatus(
     celebrationEnabled?: boolean;
   }
 ) {
+  if ((await getAttributeById(parent, attributeId))?.type !== 'status') return null;
   const [result] = await db
     .select({ maxOrder: max(statuses.sortOrder) })
     .from(statuses)
@@ -229,7 +225,7 @@ export async function createStatus(
 }
 
 export async function updateStatus(
-  id: string,
+  parent: AttributeParent, id: string,
   input: {
     title?: string;
     color?: string;
@@ -247,16 +243,13 @@ export async function updateStatus(
       ...(input.isActive !== undefined && { isActive: input.isActive }),
       ...(input.celebrationEnabled !== undefined && { celebrationEnabled: input.celebrationEnabled }),
     })
-    .where(eq(statuses.id, id))
+    .where(and(eq(statuses.id, id), inArray(statuses.attributeId, childScope(parent, 'status'))))
     .returning();
 
   return updated ?? null;
 }
 
-export async function deleteStatus(id: string) {
-  const rows = await db.select().from(statuses).where(eq(statuses.id, id)).limit(1);
-  if (rows.length === 0) return null;
-
-  await db.delete(statuses).where(eq(statuses.id, id));
-  return rows[0];
+export async function deleteStatus(parent: AttributeParent, id: string) {
+  const [deleted] = await db.delete(statuses).where(and(eq(statuses.id, id), inArray(statuses.attributeId, childScope(parent, 'status')))).returning();
+  return deleted ?? null;
 }

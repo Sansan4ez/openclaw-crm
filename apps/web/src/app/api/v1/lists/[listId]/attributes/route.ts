@@ -21,8 +21,8 @@ export async function GET(
     return notFound("List not found");
   }
 
-  const attrs = await getListAttributes(listId);
-  return success(attrs);
+  const attrs = await getListAttributes(ctx, listId);
+  return attrs ? success(attrs) : notFound("List not found");
 }
 
 /** POST /api/v1/lists/[listId]/attributes */
@@ -44,8 +44,8 @@ export async function POST(
     return badRequest("slug, title, and type are required");
   }
 
-  const attr = await createListAttribute(listId, body);
-  return success(attr, 201);
+  const attr = await createListAttribute(ctx, listId, body);
+  return attr ? success(attr, 201) : notFound("List not found");
 }
 
 /** PATCH /api/v1/lists/[listId]/attributes — Update attribute (pass id in body) */
@@ -64,7 +64,7 @@ export async function PATCH(
   const body = await req.json();
   if (!body.id) return badRequest("id is required");
 
-  const attr = await updateListAttribute(body.id, body);
+  const attr = await updateListAttribute(ctx, listId, body.id, body);
   if (!attr) return notFound("Attribute not found");
   return success(attr);
 }
@@ -86,7 +86,7 @@ export async function DELETE(
   const id = searchParams.get("id");
   if (!id) return badRequest("id query param is required");
 
-  const attr = await deleteListAttribute(id);
+  const attr = await deleteListAttribute(ctx, listId, id);
   if (!attr) return notFound("Attribute not found");
   return success({ deleted: true });
 }

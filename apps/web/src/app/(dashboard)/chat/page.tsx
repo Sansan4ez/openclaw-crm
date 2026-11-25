@@ -276,7 +276,7 @@ export default function ChatPage() {
     await finishStreaming(convId);
   }, [input, streaming, activeConvId]);
 
-  async function handleApprove() {
+  async function confirmTool(approved: boolean) {
     if (!pendingToolCall || !activeConvId) return;
     setConfirmLoading(true);
     setStreamingContent("");
@@ -289,61 +289,27 @@ export default function ChatPage() {
           conversationId: activeConvId,
           messageId: pendingToolCall.messageId,
           toolCallId: pendingToolCall.toolCallId,
-          approved: true,
+          approved,
         }),
       });
 
       setPendingToolCall(null);
 
-      if (!res.ok) {
-        setConfirmLoading(false);
-        return;
+      // Replays and decisions without continuation are JSON; reload the saved messages.
+      if (res.ok && res.body && res.headers.get("content-type")?.startsWith("text/event-stream")) {
+        setStreaming(true);
+        await consumeSSEStream(res.body.getReader());
       }
-
-      // Stream the continuation response
-      setStreaming(true);
-      await consumeSSEStream(res.body!.getReader());
     } catch {
-      // Stream error
+      // The decision may have committed even if the connection failed.
+    } finally {
+      setConfirmLoading(false);
+      await finishStreaming(activeConvId);
     }
-
-    setConfirmLoading(false);
-    await finishStreaming(activeConvId);
   }
 
-  async function handleReject() {
-    if (!pendingToolCall || !activeConvId) return;
-    setConfirmLoading(true);
-    setStreamingContent("");
-
-    try {
-      const res = await fetch("/api/v1/chat/tool-confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          conversationId: activeConvId,
-          messageId: pendingToolCall.messageId,
-          toolCallId: pendingToolCall.toolCallId,
-          approved: false,
-        }),
-      });
-
-      setPendingToolCall(null);
-
-      if (!res.ok) {
-        setConfirmLoading(false);
-        return;
-      }
-
-      setStreaming(true);
-      await consumeSSEStream(res.body!.getReader());
-    } catch {
-      // Stream error
-    }
-
-    setConfirmLoading(false);
-    await finishStreaming(activeConvId);
-  }
+  const handleApprove = () => confirmTool(true);
+  const handleReject = () => confirmTool(false);
 
   // Filter out system messages; also deduplicate temp messages once real ones load
   const visibleMessages = messages.filter((m) => {

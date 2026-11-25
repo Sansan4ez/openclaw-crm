@@ -15,10 +15,10 @@ export async function GET(
   if (!ctx) return unauthorized();
 
   const { conversationId } = await params;
-  const conv = await getConversation(conversationId, ctx.userId);
+  const conv = await getConversation(ctx, conversationId);
   if (!conv) return notFound("Conversation not found");
 
-  const msgs = await getConversationMessages(conversationId);
+  const msgs = await getConversationMessages(ctx, conversationId);
 
   return success({ ...conv, messages: msgs });
 }
@@ -34,7 +34,7 @@ export async function PATCH(
   const body = await req.json();
   const { title, model } = body as { title?: string; model?: string };
 
-  const updated = await updateConversation(conversationId, ctx.userId, { title, model });
+  const updated = await updateConversation(ctx, conversationId, { title, model });
   if (!updated) return notFound("Conversation not found");
 
   return success(updated);
@@ -48,7 +48,7 @@ export async function DELETE(
   if (!ctx) return unauthorized();
 
   const { conversationId } = await params;
-  const deleted = await deleteConversation(conversationId, ctx.userId);
+  const deleted = await deleteConversation(ctx, conversationId);
   if (!deleted) return notFound("Conversation not found");
 
   return success({ deleted: true });

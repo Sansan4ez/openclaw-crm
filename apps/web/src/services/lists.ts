@@ -7,7 +7,8 @@ import {
   objects,
   records,
 } from "@/db/schema";
-import { eq, and, inArray, desc, sql } from "drizzle-orm";
+import type { ResourceContext, Database } from "@/lib/resource-context";
+import { eq, and, inArray, desc, sql, exists } from "drizzle-orm";
 import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@openclaw-crm/shared";
 import { batchGetRecordDisplayNames } from "./display-names";
 
@@ -50,6 +51,16 @@ export async function verifyListWorkspace(listId: string, workspaceId: string): 
   return !!row;
 }
 
+const ownedLists = (ctx: ResourceContext, listId: string) => db.select({ id: lists.id }).from(lists)
+  .innerJoin(objects, eq(objects.id, lists.objectId)).where(and(eq(lists.id, listId), eq(objects.workspaceId, ctx.workspaceId)));
+
+const matchingEntryRecord = () => exists(db.select({ id: records.id }).from(records)
+  .innerJoin(lists, eq(lists.objectId, records.objectId))
+  .where(and(eq(records.id, listEntries.recordId), eq(lists.id, listEntries.listId))));
+const validEntry = (ctx: ResourceContext, listId: string) => and(
+  inArray(listEntries.listId, ownedLists(ctx, listId)), matchingEntryRecord(),
+);
+
 // ─── List CRUD ───────────────────────────────────────────────────────
 
 export async function listLists(workspaceId: string) {
@@ -80,7 +91,7 @@ export async function listLists(workspaceId: string) {
       count: sql<number>`count(*)`,
     })
     .from(listEntries)
-    .where(inArray(listEntries.listId, listIds))
+    .where(and(inArray(listEntries.listId, listIds), matchingEntryRecord()))
     .groupBy(listEntries.listId);
 
   const countMap = new Map(counts.map((c) => [c.listId, Number(c.count)]));
@@ -91,7 +102,7 @@ export async function listLists(workspaceId: string) {
   }));
 }
 
-export async function getList(listId: string) {
+export async function getList(ctx: ResourceContext, listId: string) {
   const [row] = await db
     .select({
       id: lists.id,
@@ -107,7 +118,7 @@ export async function getList(listId: string) {
     })
     .from(lists)
     .innerJoin(objects, eq(lists.objectId, objects.id))
-    .where(eq(lists.id, listId))
+    .where(and(eq(lists.id, listId), eq(objects.workspaceId, ctx.workspaceId)))
     .limit(1);
 
   if (!row) return null;
@@ -123,7 +134,7 @@ export async function getList(listId: string) {
   const [countResult] = await db
     .select({ count: sql<number>`count(*)` })
     .from(listEntries)
-    .where(eq(listEntries.listId, listId));
+    .where(and(eq(listEntries.listId, listId), matchingEntryRecord()));
 
   return {
     ...row,
@@ -149,7 +160,7 @@ export async function createList(
 }
 
 export async function updateList(
-  listId: string,
+  ctx: ResourceContext, listId: string,
   updates: { name?: string; isPrivate?: boolean }
 ) {
   const setValues: Record<string, unknown> = {};
@@ -164,34 +175,36 @@ export async function updateList(
   const [row] = await db
     .update(lists)
     .set(setValues)
-    .where(eq(lists.id, listId))
+    .where(inArray(lists.id, ownedLists(ctx, listId)))
     .returning();
 
   return row;
 }
 
-export async function deleteList(listId: string) {
+export async function deleteList(ctx: ResourceContext, listId: string) {
   const [row] = await db
     .delete(lists)
-    .where(eq(lists.id, listId))
+    .where(inArray(lists.id, ownedLists(ctx, listId)))
     .returning();
   return row;
 }
 
 // ─── List Attributes ─────────────────────────────────────────────────
 
-export async function getListAttributes(listId: string) {
+export async function getListAttributes(ctx: ResourceContext, listId: string) {
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) return null;
   return db
     .select()
     .from(listAttributes)
-    .where(eq(listAttributes.listId, listId))
+    .where(inArray(listAttributes.listId, ownedLists(ctx, listId)))
     .orderBy(listAttributes.sortOrder);
 }
 
 export async function createListAttribute(
-  listId: string,
+  ctx: ResourceContext, listId: string,
   data: { slug: string; title: string; type: AttributeType; config?: unknown }
 ) {
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) return null;
   // Auto-increment sortOrder
   const [maxSort] = await db
     .select({ max: sql<number>`coalesce(max(${listAttributes.sortOrder}), -1)` })
@@ -214,29 +227,29 @@ export async function createListAttribute(
 }
 
 export async function updateListAttribute(
-  attrId: string,
+  ctx: ResourceContext, listId: string, attrId: string,
   updates: { title?: string; config?: unknown; sortOrder?: number }
 ) {
   const [row] = await db
     .update(listAttributes)
-    .set(updates)
-    .where(eq(listAttributes.id, attrId))
+    .set({ title: updates.title, config: updates.config, sortOrder: updates.sortOrder })
+    .where(and(eq(listAttributes.id, attrId), inArray(listAttributes.listId, ownedLists(ctx, listId))))
     .returning();
   return row;
 }
 
-export async function deleteListAttribute(attrId: string) {
+export async function deleteListAttribute(ctx: ResourceContext, listId: string, attrId: string) {
   const [row] = await db
     .delete(listAttributes)
-    .where(eq(listAttributes.id, attrId))
+    .where(and(eq(listAttributes.id, attrId), inArray(listAttributes.listId, ownedLists(ctx, listId))))
     .returning();
   return row;
 }
 
 // ─── List Entries ────────────────────────────────────────────────────
 
-async function loadListAttributes(listId: string) {
-  const attrs = await db
+async function loadListAttributes(listId: string, store: Database = db) {
+  const attrs = await store
     .select()
     .from(listAttributes)
     .where(eq(listAttributes.listId, listId))
@@ -285,17 +298,19 @@ function extractEntryValue(
 }
 
 export async function listListEntries(
-  listId: string,
+  ctx: ResourceContext, listId: string,
   options: { limit?: number; offset?: number } = {}
 ) {
   const { limit = 50, offset = 0 } = options;
+  if (!(await verifyListWorkspace(listId, ctx.workspaceId))) return null;
+  const scope = validEntry(ctx, listId);
   const { byId } = await loadListAttributes(listId);
 
   // Get entries
   const entryRows = await db
     .select()
     .from(listEntries)
-    .where(eq(listEntries.listId, listId))
+    .where(scope)
     .orderBy(desc(listEntries.createdAt))
     .limit(limit)
     .offset(offset);
@@ -304,7 +319,7 @@ export async function listListEntries(
     const [countResult] = await db
       .select({ count: sql<number>`count(*)` })
       .from(listEntries)
-      .where(eq(listEntries.listId, listId));
+      .where(scope);
     return { entries: [], total: Number(countResult.count) };
   }
 
@@ -326,7 +341,7 @@ export async function listListEntries(
 
   // Batch-resolve display names for all records in one call
   const recordIds = [...new Set(entryRows.map((e) => e.recordId))];
-  const displayMap = await batchGetRecordDisplayNames(recordIds);
+  const displayMap = await batchGetRecordDisplayNames(recordIds, ctx.workspaceId);
 
   // Hydrate entries
   const entries: FlatListEntry[] = entryRows.map((entry) => {
@@ -354,86 +369,61 @@ export async function listListEntries(
   const [countResult] = await db
     .select({ count: sql<number>`count(*)` })
     .from(listEntries)
-    .where(eq(listEntries.listId, listId));
+    .where(scope);
 
   return { entries, total: Number(countResult.count) };
 }
 
 export async function addListEntry(
-  listId: string,
-  recordId: string,
-  createdBy: string | null,
-  listValues?: Record<string, unknown>
+  ctx: ResourceContext, listId: string, recordId: string, listValues?: Record<string, unknown>,
 ) {
-  // Check if entry already exists
-  const existing = await db
-    .select()
-    .from(listEntries)
-    .where(
-      and(
-        eq(listEntries.listId, listId),
-        eq(listEntries.recordId, recordId)
-      )
-    )
-    .limit(1);
-
-  if (existing.length > 0) return existing[0];
-
-  const [entry] = await db
-    .insert(listEntries)
-    .values({ listId, recordId, createdBy })
-    .returning();
-
-  // Write list entry values if provided
-  if (listValues && Object.keys(listValues).length > 0) {
-    await writeEntryValues(entry.id, listId, listValues, createdBy);
-  }
-
-  return entry;
+  return db.transaction(async (tx) => {
+    const [record] = await tx.select({ id: records.id }).from(records)
+      .innerJoin(lists, eq(lists.objectId, records.objectId)).innerJoin(objects, eq(objects.id, lists.objectId))
+      .where(and(eq(lists.id, listId), eq(records.id, recordId), eq(objects.workspaceId, ctx.workspaceId))).for("share");
+    if (!record) return null;
+    const [existing] = await tx.select().from(listEntries)
+      .where(and(eq(listEntries.listId, listId), eq(listEntries.recordId, recordId))).limit(1);
+    if (existing) return existing;
+    const [entry] = await tx.insert(listEntries).values({ listId, recordId, createdBy: ctx.userId }).returning();
+    if (listValues) await writeEntryValues(tx, entry.id, listId, listValues, ctx.userId);
+    return entry;
+  });
 }
 
-export async function removeListEntry(entryId: string) {
+export async function removeListEntry(ctx: ResourceContext, listId: string, entryId: string) {
   const [row] = await db
     .delete(listEntries)
-    .where(eq(listEntries.id, entryId))
+    .where(and(eq(listEntries.id, entryId), validEntry(ctx, listId)))
     .returning();
   return row;
 }
 
 export async function updateEntryValues(
-  entryId: string,
-  listId: string,
-  values: Record<string, unknown>,
-  updatedBy: string | null
+  ctx: ResourceContext, listId: string, entryId: string, values: Record<string, unknown>,
 ) {
-  const { bySlug } = await loadListAttributes(listId);
-
-  // Delete existing values for the attributes being updated
-  for (const [slug] of Object.entries(values)) {
-    const attrInfo = bySlug.get(slug);
-    if (!attrInfo) continue;
-
-    await db
-      .delete(listEntryValues)
-      .where(
-        and(
-          eq(listEntryValues.entryId, entryId),
-          eq(listEntryValues.listAttributeId, attrInfo.id)
-        )
-      );
-  }
-
-  // Write new values
-  await writeEntryValues(entryId, listId, values, updatedBy);
+  return db.transaction(async (tx) => {
+    const [entry] = await tx.select({ id: listEntries.id }).from(listEntries)
+      .where(and(eq(listEntries.id, entryId), validEntry(ctx, listId))).for("update");
+    if (!entry) return false;
+    const { bySlug } = await loadListAttributes(listId, tx);
+    for (const slug of Object.keys(values)) {
+      const attr = bySlug.get(slug);
+      if (attr) await tx.delete(listEntryValues)
+        .where(and(eq(listEntryValues.entryId, entryId), eq(listEntryValues.listAttributeId, attr.id)));
+    }
+    await writeEntryValues(tx, entryId, listId, values, ctx.userId);
+    return true;
+  });
 }
 
 async function writeEntryValues(
-  entryId: string,
+  store: Database, entryId: string,
   listId: string,
   values: Record<string, unknown>,
   createdBy: string | null
 ) {
-  const { bySlug } = await loadListAttributes(listId);
+  const { bySlug } = await loadListAttributes(listId, store);
   const rows: (typeof listEntryValues.$inferInsert)[] = [];
 
   for (const [slug, value] of Object.entries(values)) {
@@ -473,17 +463,16 @@ async function writeEntryValues(
   }
 
   if (rows.length > 0) {
-    await db.insert(listEntryValues).values(rows);
+    await store.insert(listEntryValues).values(rows);
   }
 }
 
 // ─── Records available to add to a list ──────────────────────────────
 
-export async function getAvailableRecords(
-  listId: string,
-  objectId: string,
-  search?: string
-) {
+export async function getAvailableRecords(ctx: ResourceContext, listId: string, search?: string) {
+  const list = await getList(ctx, listId);
+  if (!list) return null;
+  const { objectId } = list;
   // Get record IDs already in the list + all records for this object in parallel
   const [existingEntries, allRecords] = await Promise.all([
     db
@@ -508,7 +497,7 @@ export async function getAvailableRecords(
   if (candidateIds.length === 0) return [];
 
   // Batch-resolve all display names in one call
-  const displayMap = await batchGetRecordDisplayNames(candidateIds);
+  const displayMap = await batchGetRecordDisplayNames(candidateIds, ctx.workspaceId);
 
   // Apply search filter and limit
   const searchLower = search?.toLowerCase();

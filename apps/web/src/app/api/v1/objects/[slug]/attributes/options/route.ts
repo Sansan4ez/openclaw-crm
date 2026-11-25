@@ -12,7 +12,9 @@ import {
   deleteStatus,
 } from "@/services/attributes";
 
-export async function GET(req: NextRequest) {
+type Params = { params: Promise<{ slug: string }> };
+
+export async function GET(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -20,22 +22,23 @@ export async function GET(req: NextRequest) {
   const attributeId = searchParams.get("attributeId");
   if (!attributeId) return badRequest("attributeId is required");
 
-  const attr = await getAttributeById(attributeId);
+  const parent = { workspaceId: ctx.workspaceId, slug: (await params).slug };
+  const attr = await getAttributeById(parent, attributeId);
   if (!attr) return notFound("Attribute not found");
 
   if (attr.type === "select") {
-    const data = await listSelectOptions(attributeId);
+    const data = await listSelectOptions(parent, attributeId);
     return success(data);
   }
   if (attr.type === "status") {
-    const data = await listStatuses(attributeId);
+    const data = await listStatuses(parent, attributeId);
     return success(data);
   }
 
   return badRequest("Attribute is not a select or status type");
 }
 
-export async function POST(req: NextRequest) {
+export async function POST(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -46,22 +49,23 @@ export async function POST(req: NextRequest) {
     return badRequest("attributeId and title are required");
   }
 
-  const attr = await getAttributeById(attributeId);
+  const parent = { workspaceId: ctx.workspaceId, slug: (await params).slug };
+  const attr = await getAttributeById(parent, attributeId);
   if (!attr) return notFound("Attribute not found");
 
   if (attr.type === "select") {
-    const option = await createSelectOption(attributeId, { title, color });
-    return success(option, 201);
+    const option = await createSelectOption(parent, attributeId, { title, color });
+    return option ? success(option, 201) : notFound("Attribute not found");
   }
   if (attr.type === "status") {
-    const status = await createStatus(attributeId, { title, color, isActive, celebrationEnabled });
-    return success(status, 201);
+    const status = await createStatus(parent, attributeId, { title, color, isActive, celebrationEnabled });
+    return status ? success(status, 201) : notFound("Attribute not found");
   }
 
   return badRequest("Attribute is not a select or status type");
 }
 
-export async function PATCH(req: NextRequest) {
+export async function PATCH(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -72,13 +76,14 @@ export async function PATCH(req: NextRequest) {
     return badRequest("optionId and attributeType are required");
   }
 
+  const parent = { workspaceId: ctx.workspaceId, slug: (await params).slug };
   if (attributeType === "select") {
-    const updated = await updateSelectOption(optionId, input);
+    const updated = await updateSelectOption(parent, optionId, input);
     if (!updated) return notFound("Option not found");
     return success(updated);
   }
   if (attributeType === "status") {
-    const updated = await updateStatus(optionId, input);
+    const updated = await updateStatus(parent, optionId, input);
     if (!updated) return notFound("Status not found");
     return success(updated);
   }
@@ -86,7 +91,7 @@ export async function PATCH(req: NextRequest) {
   return badRequest("attributeType must be 'select' or 'status'");
 }
 
-export async function DELETE(req: NextRequest) {
+export async function DELETE(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
@@ -98,13 +103,14 @@ export async function DELETE(req: NextRequest) {
     return badRequest("optionId and attributeType query parameters are required");
   }
 
+  const parent = { workspaceId: ctx.workspaceId, slug: (await params).slug };
   if (attributeType === "select") {
-    const deleted = await deleteSelectOption(optionId);
+    const deleted = await deleteSelectOption(parent, optionId);
     if (!deleted) return notFound("Option not found");
     return success(deleted);
   }
   if (attributeType === "status") {
-    const deleted = await deleteStatus(optionId);
+    const deleted = await deleteStatus(parent, optionId);
     if (!deleted) return notFound("Status not found");
     return success(deleted);
   }

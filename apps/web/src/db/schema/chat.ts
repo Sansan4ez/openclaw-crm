@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, jsonb, pgEnum, index } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, jsonb, pgEnum, index, primaryKey, boolean } from "drizzle-orm/pg-core";
 import { workspaces } from "./workspace";
 import { users } from "./auth";
 
@@ -49,3 +49,12 @@ export const messages = pgTable(
     index("messages_conversation_id").on(table.conversationId),
   ]
 );
+
+export const toolDecisions = pgTable("tool_decisions", {
+  messageId: text("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
+  toolCallId: text("tool_call_id").notNull(),
+  name: text("name").notNull(),
+  args: jsonb("args").$type<Record<string, unknown>>().notNull(),
+  approved: boolean("approved"),
+  result: jsonb("result"),
+}, (t) => [primaryKey({ columns: [t.messageId, t.toolCallId] })]);

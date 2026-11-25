@@ -1,6 +1,7 @@
 import { db } from "@/db";
+import type { Database } from "@/lib/resource-context";
 import { records, recordValues, attributes, objects } from "@/db/schema";
-import { eq, and, inArray, desc, asc, sql, type SQL } from "drizzle-orm";
+import { eq, and, inArray, desc, asc, sql } from "drizzle-orm";
 import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@openclaw-crm/shared";
 import type { FilterGroup, SortConfig } from "@openclaw-crm/shared";
 import { extractPersonalName } from "@/lib/display-name";
@@ -29,8 +30,8 @@ export interface FlatRecord {
 // ─── Helpers ─────────────────────────────────────────────────────────
 
 /** Load attribute definitions for an object, keyed by slug and by id */
-async function loadAttributes(objectId: string) {
-  const attrs = await db
+async function loadAttributes(objectId: string, store: Database = db) {
+  const attrs = await store
     .select()
     .from(attributes)
     .where(eq(attributes.objectId, objectId))
@@ -125,11 +126,14 @@ function buildValueRow(
   return base;
 }
 
+const workspaceRecords = (workspaceId: string) => db.select({ id: records.id }).from(records)
+  .innerJoin(objects, eq(objects.id, records.objectId)).where(eq(objects.workspaceId, workspaceId));
+
 /** Hydrate raw record rows + value rows into FlatRecord[] */
 async function hydrateRecords(
   recordRows: (typeof records.$inferSelect)[],
   valueRows: (typeof recordValues.$inferSelect)[],
-  byId: Map<string, AttributeInfo>
+  byId: Map<string, AttributeInfo>, store: Database = db,
 ): Promise<FlatRecord[]> {
   // Group values by recordId
   const valuesMap = new Map<string, (typeof recordValues.$inferSelect)[]>();
@@ -148,17 +152,17 @@ async function hydrateRecords(
   // Batch-resolve referenced record display names
   const refNameMap = new Map<string, { displayName: string; objectSlug: string }>();
   if (refIds.size > 0) {
-    const refRecords = await db
+    const refRecords = await store
       .select({ id: records.id, objectId: records.objectId })
-      .from(records)
-      .where(inArray(records.id, [...refIds]));
+      .from(records).innerJoin(objects, eq(objects.id, records.objectId))
+      .where(and(inArray(records.id, [...refIds]), inArray(objects.workspaceId, store.select({ workspaceId: objects.workspaceId }).from(objects).where(inArray(objects.id, [...new Set(recordRows.map((row) => row.objectId))])))));
 
     if (refRecords.length > 0) {
       const refRecordIds = refRecords.map((r) => r.id);
       const refObjectIds = [...new Set(refRecords.map((r) => r.objectId))];
 
       // Load name attributes for referenced objects
-      const nameAttrs = await db
+      const nameAttrs = await store
         .select({ id: attributes.id, objectId: attributes.objectId, slug: attributes.slug, type: attributes.type })
         .from(attributes)
         .where(inArray(attributes.objectId, refObjectIds));
@@ -171,14 +175,14 @@ async function hydrateRecords(
       }
 
       // Load objects for slug
-      const refObjs = await db
+      const refObjs = await store
         .select({ id: objects.id, slug: objects.slug })
         .from(objects)
         .where(inArray(objects.id, refObjectIds));
       const objSlugMap = new Map(refObjs.map((o) => [o.id, o.slug]));
 
       // Load values for referenced records
-      const refVals = await db
+      const refVals = await store
         .select()
         .from(recordValues)
         .where(inArray(recordValues.recordId, refRecordIds));
@@ -330,10 +334,10 @@ export async function listRecords(
   };
 }
 
-export async function getRecord(objectId: string, recordId: string) {
-  const { byId } = await loadAttributes(objectId);
+export async function getRecord(objectId: string, recordId: string, store: Database = db) {
+  const { byId } = await loadAttributes(objectId, store);
 
-  const recordRows = await db
+  const recordRows = await store
     .select()
     .from(records)
     .where(and(eq(records.id, recordId), eq(records.objectId, objectId)))
@@ -341,44 +345,38 @@ export async function getRecord(objectId: string, recordId: string) {
 
   if (recordRows.length === 0) return null;
 
-  const valueRows = await db
-    .select()
-    .from(recordValues)
-    .where(eq(recordValues.recordId, recordId));
-
-  return (await hydrateRecords(recordRows, valueRows, byId))[0];
+  const valueRows = await store.select().from(recordValues).where(eq(recordValues.recordId, recordId));
+  return (await hydrateRecords(recordRows, valueRows, byId, store))[0];
 }
 
 export async function createRecord(
   objectId: string,
   input: Record<string, unknown>,
-  createdBy: string | null
+  createdBy: string | null, store: Database = db,
 ) {
-  const { bySlug } = await loadAttributes(objectId);
+  const { bySlug } = await loadAttributes(objectId, store);
 
-  // Insert record row
-  const [record] = await db
+  const [record] = await store
     .insert(records)
     .values({ objectId, createdBy })
     .returning();
 
   // Insert value rows
-  await writeValues(record.id, input, bySlug, createdBy);
+  await writeValues(record.id, input, bySlug, createdBy, store);
 
   // Return hydrated
-  return getRecord(objectId, record.id);
+  return getRecord(objectId, record.id, store);
 }
 
 export async function updateRecord(
   objectId: string,
   recordId: string,
   input: Record<string, unknown>,
-  updatedBy: string | null
+  updatedBy: string | null, store: Database = db,
 ) {
-  const { bySlug } = await loadAttributes(objectId);
+  const { bySlug } = await loadAttributes(objectId, store);
 
-  // Check record exists
-  const existing = await db
+  const existing = await store
     .select()
     .from(records)
     .where(and(eq(records.id, recordId), eq(records.objectId, objectId)))
@@ -387,18 +385,16 @@ export async function updateRecord(
   if (existing.length === 0) return null;
 
   // Update timestamp
-  await db
-    .update(records)
-    .set({ updatedAt: new Date() })
-    .where(eq(records.id, recordId));
+  await store.update(records).set({ updatedAt: new Date() })
+    .where(and(eq(records.id, recordId), eq(records.objectId, objectId)));
 
   // Delete existing values for the attributes being updated, then insert new
-  for (const [slug, value] of Object.entries(input)) {
+  for (const slug of Object.keys(input)) {
     const attrInfo = bySlug.get(slug);
     if (!attrInfo) continue;
 
     // Delete old values for this attribute
-    await db
+    await store
       .delete(recordValues)
       .where(
         and(
@@ -409,22 +405,14 @@ export async function updateRecord(
   }
 
   // Write new values
-  await writeValues(recordId, input, bySlug, updatedBy);
+  await writeValues(recordId, input, bySlug, updatedBy, store);
 
-  return getRecord(objectId, recordId);
+  return getRecord(objectId, recordId, store);
 }
 
-export async function deleteRecord(objectId: string, recordId: string) {
-  const existing = await db
-    .select()
-    .from(records)
-    .where(and(eq(records.id, recordId), eq(records.objectId, objectId)))
-    .limit(1);
-
-  if (existing.length === 0) return null;
-
-  await db.delete(records).where(eq(records.id, recordId));
-  return existing[0];
+export async function deleteRecord(objectId: string, recordId: string, store: Database = db) {
+  const [deleted] = await store.delete(records).where(and(eq(records.id, recordId), eq(records.objectId, objectId))).returning();
+  return deleted ?? null;
 }
 
 /** Write attribute values for a record */
@@ -432,7 +420,7 @@ async function writeValues(
   recordId: string,
   input: Record<string, unknown>,
   bySlug: Map<string, AttributeInfo>,
-  createdBy: string | null
+  createdBy: string | null, store: Database = db,
 ) {
   const rows: (typeof recordValues.$inferInsert)[] = [];
 
@@ -453,12 +441,12 @@ async function writeValues(
   }
 
   if (rows.length > 0) {
-    await db.insert(recordValues).values(rows);
+    await store.insert(recordValues).values(rows);
   }
 }
 
 /** Get records that reference a given record (reverse lookups) */
-export async function getRelatedRecords(recordId: string) {
+export async function getRelatedRecords(recordId: string, workspaceId: string) {
   // 1. Find all record_values that reference this record
   const refs = await db
     .select({
@@ -466,7 +454,8 @@ export async function getRelatedRecords(recordId: string) {
       attributeId: recordValues.attributeId,
     })
     .from(recordValues)
-    .where(eq(recordValues.referencedRecordId, recordId));
+    .where(and(eq(recordValues.referencedRecordId, recordId), inArray(recordValues.referencedRecordId, workspaceRecords(workspaceId)),
+      inArray(recordValues.recordId, workspaceRecords(workspaceId))));
 
   if (refs.length === 0) return [];
 
@@ -480,7 +469,7 @@ export async function getRelatedRecords(recordId: string) {
   if (refRecords.length === 0) return [];
 
   // 3. Batch-resolve display names
-  const displayMap = await batchGetRecordDisplayNames(refRecords.map((r) => r.id));
+  const displayMap = await batchGetRecordDisplayNames(refRecords.map((r) => r.id), workspaceId);
 
   return refRecords.map((rec) => {
     const info = displayMap.get(rec.id);
@@ -495,7 +484,7 @@ export async function getRelatedRecords(recordId: string) {
 }
 
 /** Get records that this record references (forward lookups) */
-export async function getForwardReferences(recordId: string) {
+export async function getForwardReferences(recordId: string, workspaceId: string) {
   // 1. Get outgoing references
   const refs = await db
     .select({
@@ -506,7 +495,8 @@ export async function getForwardReferences(recordId: string) {
     .where(
       and(
         eq(recordValues.recordId, recordId),
-        sql`${recordValues.referencedRecordId} IS NOT NULL`
+        inArray(recordValues.recordId, workspaceRecords(workspaceId)),
+        inArray(recordValues.referencedRecordId, workspaceRecords(workspaceId))
       )
     );
 
@@ -520,7 +510,7 @@ export async function getForwardReferences(recordId: string) {
   const attrIds = [...new Set(validRefs.map((r) => r.attributeId))];
 
   const [displayMap, attrRows] = await Promise.all([
-    batchGetRecordDisplayNames(targetRecordIds),
+    batchGetRecordDisplayNames(targetRecordIds, workspaceId),
     db
       .select({ id: attributes.id, title: attributes.title })
       .from(attributes)

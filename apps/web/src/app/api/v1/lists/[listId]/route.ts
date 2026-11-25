@@ -15,7 +15,7 @@ export async function GET(
     return notFound("List not found");
   }
 
-  const list = await getList(listId);
+  const list = await getList(ctx, listId);
   if (!list) return notFound("List not found");
 
   return success(list);
@@ -35,7 +35,7 @@ export async function PATCH(
   }
 
   const body = await req.json();
-  const list = await updateList(listId, body);
+  const list = await updateList(ctx, listId, body);
   if (!list) return notFound("List not found");
 
   return success(list);
@@ -54,7 +54,7 @@ export async function DELETE(
     return notFound("List not found");
   }
 
-  const list = await deleteList(listId);
+  const list = await deleteList(ctx, listId);
   if (!list) return notFound("List not found");
 
   return success({ deleted: true });

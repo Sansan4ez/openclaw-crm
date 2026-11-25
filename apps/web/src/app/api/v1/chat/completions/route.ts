@@ -1,18 +1,18 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, badRequest, type AuthContext } from "@/lib/api-utils";
+import { z } from "zod";
+import { getAuthContext, unauthorized, notFound, badRequest, type AuthContext } from "@/lib/api-utils";
 import {
   getAIConfig,
   buildSystemPrompt,
   buildConversationMessages,
   saveMessage,
-  getConversation,
+  getConversation, conversationScope,
   generateTitle,
   getToolHandler,
   callOpenRouter,
 } from "@/services/ai-chat";
 import { db } from "@/db";
-import { conversations, messages } from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { conversations, toolDecisions } from "@/db/schema";
 
 export const maxDuration = 60;
 
@@ -20,18 +20,11 @@ export async function POST(req: NextRequest) {
   const ctx = await getAuthContext(req);
   if (!ctx) return unauthorized();
 
-  const body = await req.json();
-  const { conversationId, message } = body as {
-    conversationId: string;
-    message: string;
-  };
-
-  if (!conversationId || !message?.trim()) {
-    return badRequest("conversationId and message are required");
-  }
-
-  const conv = await getConversation(conversationId, ctx.userId);
-  if (!conv) return badRequest("Conversation not found");
+  const body = z.object({ conversationId: z.string().min(1), message: z.string().trim().min(1) }).safeParse(await req.json().catch(() => null));
+  if (!body.success) return badRequest("conversationId and message are required");
+  const { conversationId, message } = body.data;
+  const conv = await getConversation(ctx, conversationId);
+  if (!conv) return notFound("Conversation not found");
 
   const config = await getAIConfig(ctx.workspaceId);
   if (!config) {
@@ -45,11 +38,11 @@ export async function POST(req: NextRequest) {
   await db
     .update(conversations)
     .set({ updatedAt: new Date() })
-    .where(eq(conversations.id, conversationId));
+    .where(conversationScope(ctx, conversationId));
 
   // Build messages for OpenRouter
   const systemPrompt = await buildSystemPrompt(ctx.workspaceId);
-  const historyMessages = await buildConversationMessages(conversationId);
+  const historyMessages = await buildConversationMessages(ctx, conversationId);
   const openRouterMessages = [
     { role: "system" as const, content: systemPrompt },
     ...historyMessages,
@@ -61,7 +54,7 @@ export async function POST(req: NextRequest) {
     generateTitle(config.apiKey, config.model, message).then((title) => {
       db.update(conversations)
         .set({ title })
-        .where(eq(conversations.id, conversationId))
+        .where(conversationScope(ctx, conversationId))
         .execute()
         .catch(() => {});
     });
@@ -174,7 +167,8 @@ async function streamCompletion(
 
   // If we got tool calls, process them
   if (toolCalls.length > 0) {
-    // Save assistant message with tool calls
+    // Process one tool at a time; each write gets its own explicit confirmation.
+    toolCalls = toolCalls.slice(0, 1);
     const assistantMsg = await saveMessage(conversationId, "assistant", {
       content: fullContent || null,
       toolCalls: toolCalls,
@@ -205,26 +199,8 @@ async function streamCompletion(
       }
 
       if (handler.requiresConfirmation) {
-        // Emit pending event and stop
-        let parsedArgs: Record<string, unknown> = {};
-        try {
-          parsedArgs = JSON.parse(tc.function.arguments);
-        } catch {}
-
-        // Save metadata marking it as pending
-        await db
-          .update(messages)
-          .set({
-            metadata: {
-              pendingToolCalls: toolCalls.map((t) => ({
-                id: t.id,
-                name: t.function.name,
-                arguments: t.function.arguments,
-                status: "pending",
-              })),
-            },
-          })
-          .where(eq(messages.id, assistantMsg.id));
+        const parsedArgs = z.record(z.string(), z.unknown()).parse(JSON.parse(tc.function.arguments));
+        await db.insert(toolDecisions).values({ messageId: assistantMsg.id, toolCallId: tc.id, name: tc.function.name, args: parsedArgs });
 
         controller.enqueue(
           encoder.encode(
@@ -274,7 +250,7 @@ async function streamCompletion(
           name: tc.function.name,
         });
       } catch (e) {
-        const errStr = JSON.stringify({ error: e instanceof Error ? e.message : "Tool execution failed" });
+        const errStr = JSON.stringify({ error: "Tool execution failed" });
         await saveMessage(conversationId, "tool", {
           content: errStr,
           toolCallId: tc.id,

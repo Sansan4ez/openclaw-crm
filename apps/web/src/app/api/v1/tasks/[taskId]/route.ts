@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthContext, unauthorized, notFound, success } from "@/lib/api-utils";
+import { taskUpdateInput } from "@/lib/task-input";
+import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { updateTask, deleteTask } from "@/services/tasks";
 
 /** PATCH /api/v1/tasks/[taskId] */
@@ -12,10 +13,11 @@ export async function PATCH(
 
   const { taskId } = await params;
 
+  const body = taskUpdateInput.safeParse(await req.json().catch(() => null));
+  if (!body.success) return badRequest("Invalid task data");
   try {
-    const body = await req.json();
-    const task = await updateTask(taskId, ctx.workspaceId, body);
-    if (!task) return notFound("Task not found");
+    const task = await updateTask(ctx, taskId, body.data);
+    if (!task) return notFound("Task or linked resource not found");
     return success(task);
   } catch (err) {
     console.error("Failed to update task:", err);
@@ -37,7 +39,7 @@ export async function DELETE(
   const { taskId } = await params;
 
   try {
-    const task = await deleteTask(taskId, ctx.workspaceId);
+    const task = await deleteTask(ctx, taskId);
     if (!task) return notFound("Task not found");
     return success({ deleted: true });
   } catch (err) {
