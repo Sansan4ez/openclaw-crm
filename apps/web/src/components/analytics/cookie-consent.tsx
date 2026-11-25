@@ -1,25 +1,26 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { marketingConsentKey } from "./ga4-script";
 
 export function CookieConsent() {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    const consent = localStorage.getItem("cookie-consent");
+    const consent = localStorage.getItem(marketingConsentKey);
     if (!consent) {
       setVisible(true);
     }
   }, []);
 
   function handleAccept() {
-    localStorage.setItem("cookie-consent", "accepted");
+    localStorage.setItem(marketingConsentKey, "accepted");
     setVisible(false);
     window.dispatchEvent(new Event("cookie-consent-update"));
   }
 
   function handleDecline() {
-    localStorage.setItem("cookie-consent", "declined");
+    localStorage.setItem(marketingConsentKey, "declined");
     setVisible(false);
   }
 

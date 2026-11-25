@@ -16,6 +16,7 @@ import { TerminalDemo } from "@/components/landing/terminal-demo";
 import { LandingNav } from "@/components/landing/landing-nav";
 import { JsonLd } from "@/components/json-ld";
 import { TrackedLink, TrackedAnchor } from "@/components/analytics/tracked-link";
+import { MarketingAnalytics } from "@/components/analytics/marketing-analytics";
 import { baseUrl } from "@/lib/base-url";
 import type { Metadata } from "next";
 
@@ -83,6 +84,7 @@ const homeFaqSchema = {
 export default function LandingPage() {
   return (
     <div className="relative bg-background text-foreground">
+      <MarketingAnalytics />
       <JsonLd data={organizationSchema} />
       <JsonLd data={softwareSchema} />
       <JsonLd data={homeFaqSchema} />

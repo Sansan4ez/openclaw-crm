@@ -1,10 +1,6 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import { ThemeProvider } from "@/components/theme-provider";
-import { PlausibleScript } from "@/components/analytics/plausible-script";
-import { GA4Script } from "@/components/analytics/ga4-script";
-import { AmplitudeScript } from "@/components/analytics/amplitude-script";
-import { CookieConsent } from "@/components/analytics/cookie-consent";
 import { baseUrl } from "@/lib/base-url";
 import "./globals.css";
 
@@ -52,11 +48,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body className={inter.className}>
-        <PlausibleScript />
-        <GA4Script />
-        <AmplitudeScript />
         <ThemeProvider>{children}</ThemeProvider>
-        <CookieConsent />
       </body>
     </html>
   );

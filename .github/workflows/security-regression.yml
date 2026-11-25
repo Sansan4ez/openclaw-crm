@@ -1,0 +1,60 @@
+name: Security regressions
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: isolated-ci-only
+          POSTGRES_DB: security_tests
+        ports: ['127.0.0.1:5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:isolated-ci-only@127.0.0.1:5432/security_tests
+      SECURITY_TEST_DATABASE_URL: postgresql://postgres:isolated-ci-only@127.0.0.1:5432/security_tests
+      SECURITY_TEST_APP_URL: http://localhost:55301
+      BETTER_AUTH_URL: http://localhost:55301
+      NEXT_PUBLIC_APP_URL: http://localhost:55301
+      BETTER_AUTH_SECRET: isolated-ci-test-only-not-a-production-secret
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter @openclaw-crm/web db:migrate
+      - run: |
+          pnpm --filter @openclaw-crm/web exec next dev --port 55301 > "$RUNNER_TEMP/next-security.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl --silent -o /dev/null "$SECURITY_TEST_APP_URL/api/v1/workspace"; then exit 0; fi
+            sleep 1
+          done
+          tail -n 50 "$RUNNER_TEMP/next-security.log"
+          exit 1
+      - run: pnpm --filter @openclaw-crm/web exec tsx --test e2e/security-*.test.ts
+      - run: pnpm --filter @openclaw-crm/web exec playwright install --with-deps chromium
+      - name: Verify default and consent-gated network traffic
+        env:
+          SECURITY_TEST_MARKETING_APP_URL: http://localhost:55302
+        run: |
+          NEXT_DIST_DIR=.next-security-marketing MARKETING_GA4_ID=G-TESTONLY pnpm --filter @openclaw-crm/web exec next dev --port 55302 > "$RUNNER_TEMP/next-marketing.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl --fail --silent -o /dev/null "$SECURITY_TEST_MARKETING_APP_URL/"; then break; fi
+            sleep 1
+          done
+          curl --fail --silent -o /dev/null "$SECURITY_TEST_MARKETING_APP_URL/"
+          pnpm --filter @openclaw-crm/web exec playwright test security-privacy.spec.ts --reporter=line
+      - name: Verify Compose secret requirements
+        run: |
+          for file in docker-compose.yml docker-compose.prod.yml; do
+            if docker compose --env-file /dev/null -f "$file" config --quiet 2>/dev/null; then
+              echo "$file unexpectedly accepts missing secrets"
+              exit 1
+            fi
+            POSTGRES_PASSWORD=$(openssl rand -hex 32) docker compose --env-file /dev/null -f "$file" config --quiet
+          done
