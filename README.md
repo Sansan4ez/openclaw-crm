@@ -80,6 +80,12 @@ Talk to your CRM data in plain English. Powered by [OpenRouter](https://openrout
 | AI | OpenRouter (multi-model) |
 | Monorepo | Turborepo + pnpm |
 
+### Optional Keycloak sign-in
+
+Set `KEYCLOAK_ISSUER` (HTTPS realm URL) and `KEYCLOAK_CLIENT_SECRET`. In Keycloak, use a confidential `openclaw-crm` client with Authorization Code, PKCE S256 and the exact `<CRM origin>/api/auth/oauth2/callback/keycloak` redirect URI. Assign the `basic`, `profile` and `email` default scopes. Add an `oidc-group-membership-mapper` to the client's dedicated scope with claim `groups`, full paths off and UserInfo enabled. Grant access through `openclaw-crm-users`.
+
+Sign in to CRM with the existing password, revisit `/login`, and choose **Link Keycloak to this account**. Then sign out and use **Sign in with Keycloak**. The app checks membership from Keycloak UserInfo for both linking and sign-in. OIDC does not create CRM users or link them automatically by email. Password sign-in remains available independently; set `DISABLE_PASSWORD_SIGNUP=true` to prevent self-registration.
+
 ## Prerequisites
 
 - **Node.js** 20+
