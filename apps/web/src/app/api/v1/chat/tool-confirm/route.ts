@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthContext, unauthorized, badRequest, forbidden, notFound, success, type AuthContext } from "@/lib/api-utils";
-import { decideTool } from "@/services/chat-decisions";
+import { decideTool, savePendingToolCall } from "@/services/chat-decisions";
 import {
   getAIConfig,
   buildSystemPrompt,
@@ -9,9 +9,8 @@ import {
   saveMessage,
   getToolHandler,
   callOpenRouter,
+  type ToolCall,
 } from "@/services/ai-chat";
-import { db } from "@/db";
-import { toolDecisions } from "@/db/schema";
 
 export const maxDuration = 60;
 
@@ -91,7 +90,7 @@ async function streamContinuation(
   const decoder = new TextDecoder();
   let buffer = "";
   let fullContent = "";
-  let toolCalls: Array<{ id: string; type: string; function: { name: string; arguments: string } }> = [];
+  let toolCalls: ToolCall[] = [];
   let currentToolCallIndex = -1;
 
   while (true) {
@@ -142,35 +141,23 @@ async function streamContinuation(
 
   if (toolCalls.length > 0) {
     toolCalls = toolCalls.slice(0, 1);
-    const assistantMsg = await saveMessage(conversationId, "assistant", {
-      content: fullContent || null,
-      toolCalls: toolCalls,
-    });
+    const [call] = toolCalls;
+    const handler = getToolHandler(call.function.name, toolCtx);
+    if (handler?.requiresConfirmation) {
+      const pending = await savePendingToolCall(conversationId, fullContent || null, call);
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "tool_call_pending", ...pending })}\n\n`));
+      return;
+    }
+
+    await saveMessage(conversationId, "assistant", { content: fullContent || null, toolCalls });
 
     for (const tc of toolCalls) {
-      const handler = getToolHandler(tc.function.name, toolCtx);
       if (!handler) {
         const content = JSON.stringify({ error: "Tool unavailable" });
         await saveMessage(conversationId, "tool", { content, toolCallId: tc.id, toolName: tc.function.name });
         openRouterMessages.push({ role: "assistant", content: fullContent || null, tool_calls: toolCalls });
         openRouterMessages.push({ role: "tool", content, tool_call_id: tc.id, name: tc.function.name });
         continue;
-      }
-
-      if (handler.requiresConfirmation) {
-        const parsedArgs = z.record(z.string(), z.unknown()).parse(JSON.parse(tc.function.arguments));
-        await db.insert(toolDecisions).values({ messageId: assistantMsg.id, toolCallId: tc.id, name: tc.function.name, args: parsedArgs });
-
-        controller.enqueue(encoder.encode(
-          `data: ${JSON.stringify({
-            type: "tool_call_pending",
-            messageId: assistantMsg.id,
-            toolCallId: tc.id,
-            name: tc.function.name,
-            arguments: parsedArgs,
-          })}\n\n`
-        ));
-        return;
       }
 
       let parsedArgs: Record<string, unknown> = {};
@@ -194,10 +181,7 @@ async function streamContinuation(
       }
     }
 
-    const hasPending = toolCalls.some((tc) => getToolHandler(tc.function.name, toolCtx)?.requiresConfirmation);
-    if (!hasPending) {
-      await streamContinuation(config, openRouterMessages, conversationId, toolCtx, controller, encoder, depth + 1);
-    }
+    await streamContinuation(config, openRouterMessages, conversationId, toolCtx, controller, encoder, depth + 1);
   } else if (fullContent) {
     const msg = await saveMessage(conversationId, "assistant", { content: fullContent });
     controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "done", messageId: msg.id })}\n\n`));
