@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { ConversationList } from "@/components/chat/conversation-list";
 import { MessageList } from "@/components/chat/message-list";
 import { ChatInput } from "@/components/chat/chat-input";
+import type { PendingToolCall } from "@/services/chat-decisions";
 
 interface Conversation {
   id: string;
@@ -29,13 +30,6 @@ interface Message {
   createdAt: string;
 }
 
-interface PendingToolCall {
-  messageId: string;
-  toolCallId: string;
-  name: string;
-  arguments: Record<string, unknown>;
-}
-
 export default function ChatPage() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -46,7 +40,18 @@ export default function ChatPage() {
   const [pendingToolCall, setPendingToolCall] = useState<PendingToolCall | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-  const isStreamingRef = useRef(false);
+  const activeConvRef = useRef<string | null>(null);
+  const historyRequest = useRef(0);
+
+  function selectConversation(id: string | null, loadHistory = true) {
+    if (activeConvRef.current === id) return;
+    activeConvRef.current = id;
+    historyRequest.current++;
+    setActiveConvId(id);
+    setMessages([]);
+    setPendingToolCall(null);
+    if (id && loadHistory) void loadMessages(id);
+  }
 
   // Load conversations
   useEffect(() => {
@@ -61,44 +66,19 @@ export default function ChatPage() {
     }
   }
 
-  // Load messages when switching conversation
-  useEffect(() => {
-    if (!activeConvId) {
-      setMessages([]);
-      return;
-    }
-    // Don't reload during streaming — the optimistic message would be wiped
-    if (isStreamingRef.current) return;
-    loadMessages(activeConvId);
-  }, [activeConvId]);
-
   async function loadMessages(convId: string) {
-    const res = await fetch(`/api/v1/chat/conversations/${convId}`);
-    if (res.ok) {
-      const data = await res.json();
-      setMessages(data.data?.messages || []);
-
-      // Check for any still-pending tool calls
-      const msgs = data.data?.messages || [];
-      for (const msg of msgs) {
-        if (msg.metadata?.pendingToolCalls) {
-          const pending = msg.metadata.pendingToolCalls.find(
-            (tc: { status: string }) => tc.status === "pending"
-          );
-          if (pending) {
-            let parsedArgs: Record<string, unknown> = {};
-            try { parsedArgs = JSON.parse(pending.arguments); } catch {}
-            setPendingToolCall({
-              messageId: msg.id,
-              toolCallId: pending.id,
-              name: pending.name,
-              arguments: parsedArgs,
-            });
-            return;
-          }
-        }
-      }
-      setPendingToolCall(null);
+    if (activeConvRef.current !== convId) return;
+    const request = ++historyRequest.current;
+    try {
+      const res = await fetch(`/api/v1/chat/conversations/${convId}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const { data }: { data: { messages: Message[]; pendingToolCalls: PendingToolCall[] } } = await res.json();
+      if (activeConvRef.current !== convId || historyRequest.current !== request) return;
+      setMessages(data.messages);
+      // Present one durable decision at a time; a reload after deciding picks up the next one.
+      setPendingToolCall(data.pendingToolCalls[0] ?? null);
+    } catch {
+      // Keep the current view on a transient reload failure.
     }
   }
 
@@ -112,20 +92,14 @@ export default function ChatPage() {
       const data = await res.json();
       const conv = data.data;
       setConversations((prev) => [conv, ...prev]);
-      setActiveConvId(conv.id);
-      setMessages([]);
-      setPendingToolCall(null);
+      selectConversation(conv.id, false);
     }
   }
 
   async function handleDeleteConversation(id: string) {
     await fetch(`/api/v1/chat/conversations/${id}`, { method: "DELETE" });
     setConversations((prev) => prev.filter((c) => c.id !== id));
-    if (activeConvId === id) {
-      setActiveConvId(null);
-      setMessages([]);
-      setPendingToolCall(null);
-    }
+    if (activeConvRef.current === id) selectConversation(null);
   }
 
   // Shared helper to parse SSE stream events
@@ -151,15 +125,8 @@ export default function ChatPage() {
           setStreamingContent(accumulatedRef.current);
           break;
 
+        // Pending cards are loaded from history after the stream, not from SSE.
         case "tool_call_pending":
-          setPendingToolCall({
-            messageId: parsed.messageId,
-            toolCallId: parsed.toolCallId,
-            name: parsed.name,
-            arguments: parsed.arguments,
-          });
-          break;
-
         case "done":
           break;
 
@@ -194,21 +161,19 @@ export default function ChatPage() {
   }
 
   // Finish streaming: load persisted messages THEN clear streaming state (no flicker)
-  async function finishStreaming(convId: string | null) {
+  async function finishStreaming() {
     // First load persisted messages so they're ready before we remove the streaming bubble
-    if (convId) {
-      await loadMessages(convId);
-    }
+    const currentConvId = activeConvRef.current;
+    if (currentConvId) await loadMessages(currentConvId);
     // Now clear streaming state — the persisted messages are already rendered
     setStreaming(false);
-    isStreamingRef.current = false;
     setStreamingContent("");
     abortRef.current = null;
     await fetchConversations();
   }
 
   const handleSend = useCallback(async () => {
-    if (!input.trim() || streaming) return;
+    if (!input.trim() || streaming || pendingToolCall || confirmLoading) return;
 
     let convId = activeConvId;
 
@@ -223,13 +188,13 @@ export default function ChatPage() {
       const data = await res.json();
       convId = data.data.id;
       setConversations((prev) => [data.data, ...prev]);
-      setActiveConvId(convId);
+      selectConversation(convId, false);
     }
 
+    historyRequest.current++;
     const userMessage = input.trim();
     setInput("");
     setStreaming(true);
-    isStreamingRef.current = true;
     setStreamingContent("");
     setPendingToolCall(null);
 
@@ -258,12 +223,9 @@ export default function ChatPage() {
         setStreamingContent(
           `Error: ${(err as { error?: { message?: string } }).error?.message || "Failed to get response"}`
         );
-        setStreaming(false);
-        isStreamingRef.current = false;
-        return;
+      } else {
+        await consumeSSEStream(res.body!.getReader());
       }
-
-      await consumeSSEStream(res.body!.getReader());
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") {
         // User cancelled
@@ -273,11 +235,11 @@ export default function ChatPage() {
     }
 
     // Load persisted data first, then clear streaming (prevents flicker)
-    await finishStreaming(convId);
-  }, [input, streaming, activeConvId]);
+    await finishStreaming();
+  }, [input, streaming, activeConvId, pendingToolCall, confirmLoading]);
 
   async function confirmTool(approved: boolean) {
-    if (!pendingToolCall || !activeConvId) return;
+    if (!pendingToolCall || !activeConvId || streaming || confirmLoading) return;
     setConfirmLoading(true);
     setStreamingContent("");
 
@@ -293,7 +255,7 @@ export default function ChatPage() {
         }),
       });
 
-      setPendingToolCall(null);
+      if (res.ok && activeConvRef.current === activeConvId) setPendingToolCall(null);
 
       // Replays and decisions without continuation are JSON; reload the saved messages.
       if (res.ok && res.body && res.headers.get("content-type")?.startsWith("text/event-stream")) {
@@ -303,8 +265,11 @@ export default function ChatPage() {
     } catch {
       // The decision may have committed even if the connection failed.
     } finally {
-      setConfirmLoading(false);
-      await finishStreaming(activeConvId);
+      try {
+        await finishStreaming();
+      } finally {
+        setConfirmLoading(false);
+      }
     }
   }
 
@@ -327,7 +292,7 @@ export default function ChatPage() {
         <ConversationList
           conversations={conversations}
           activeId={activeConvId}
-          onSelect={setActiveConvId}
+          onSelect={selectConversation}
           onNew={handleNewConversation}
           onDelete={handleDeleteConversation}
         />
@@ -340,7 +305,7 @@ export default function ChatPage() {
           streamingContent={streamingContent}
           isStreaming={streaming}
           pendingToolCall={pendingToolCall}
-          confirmLoading={confirmLoading}
+          confirmLoading={confirmLoading || streaming}
           onApprove={handleApprove}
           onReject={handleReject}
         />
@@ -348,7 +313,7 @@ export default function ChatPage() {
           value={input}
           onChange={setInput}
           onSend={handleSend}
-          disabled={streaming || !!pendingToolCall}
+          disabled={streaming || confirmLoading || !!pendingToolCall}
           streaming={streaming}
         />
       </div>

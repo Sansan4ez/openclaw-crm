@@ -1,9 +1,41 @@
-import { and, eq, gt, isNull, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, or } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/db";
 import { apiKeys, conversations, messages, toolDecisions, workspaceMembers } from "@/db/schema";
 import type { AuthContext } from "@/lib/api-utils";
 import { allowsScope, storedScopes } from "@/lib/api-policy";
-import { conversationScope, getToolHandler, saveMessage } from "./ai-chat";
+import type { ResourceContext } from "@/lib/resource-context";
+import { conversationScope, getToolHandler, saveMessage, type ToolCall } from "./ai-chat";
+
+export interface PendingToolCall {
+  messageId: string;
+  toolCallId: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export async function savePendingToolCall(conversationId: string, content: string | null, call: ToolCall): Promise<PendingToolCall> {
+  const args = z.record(z.string(), z.unknown()).parse(JSON.parse(call.function.arguments));
+  return db.transaction(async (tx) => {
+    const message = await saveMessage(conversationId, "assistant", { content, toolCalls: [call] }, tx);
+    const pending = { messageId: message.id, toolCallId: call.id, name: call.function.name };
+    await tx.insert(toolDecisions).values({ ...pending, args });
+    return { ...pending, arguments: args };
+  });
+}
+
+export async function getPendingToolCalls(ctx: ResourceContext, conversationId: string): Promise<PendingToolCall[]> {
+  return db.select({
+    messageId: toolDecisions.messageId,
+    toolCallId: toolDecisions.toolCallId,
+    name: toolDecisions.name,
+    arguments: toolDecisions.args,
+  }).from(toolDecisions)
+    .innerJoin(messages, eq(messages.id, toolDecisions.messageId))
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(and(conversationScope(ctx, conversationId), eq(messages.role, "assistant"), isNull(toolDecisions.approved)))
+    .orderBy(asc(messages.createdAt), asc(messages.id), asc(toolDecisions.toolCallId));
+}
 
 export async function decideTool(ctx: AuthContext, input: { conversationId: string; messageId: string; toolCallId: string; approved: boolean }, enabled: boolean) {
   return db.transaction(async (tx) => {

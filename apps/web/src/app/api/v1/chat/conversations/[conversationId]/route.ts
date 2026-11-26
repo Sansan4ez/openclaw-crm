@@ -6,6 +6,7 @@ import {
   deleteConversation,
   getConversationMessages,
 } from "@/services/ai-chat";
+import { getPendingToolCalls } from "@/services/chat-decisions";
 
 export async function GET(
   req: NextRequest,
@@ -19,8 +20,9 @@ export async function GET(
   if (!conv) return notFound("Conversation not found");
 
   const msgs = await getConversationMessages(ctx, conversationId);
+  const pendingToolCalls = await getPendingToolCalls(ctx, conversationId);
 
-  return success({ ...conv, messages: msgs });
+  return success({ ...conv, messages: msgs, pendingToolCalls });
 }
 
 export async function PATCH(

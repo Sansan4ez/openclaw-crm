@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
+import type { PendingToolCall } from "@/services/chat-decisions";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmationCard } from "./confirmation-card";
 import { Bot, User, Wrench } from "lucide-react";
@@ -24,13 +25,6 @@ interface Message {
     pendingToolCalls?: ToolCallPending[];
   } | null;
   createdAt: string;
-}
-
-interface PendingToolCall {
-  messageId: string;
-  toolCallId: string;
-  name: string;
-  arguments: Record<string, unknown>;
 }
 
 interface MessageListProps {
@@ -241,7 +235,7 @@ export function MessageList({
           </div>
         )}
 
-        {/* Pending tool call confirmation (from current stream) */}
+        {/* Pending tool call confirmation from persisted conversation state */}
         {pendingToolCall && (
           <div className="pl-10">
             <ConfirmationCard

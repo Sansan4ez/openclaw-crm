@@ -10,9 +10,11 @@ import {
   generateTitle,
   getToolHandler,
   callOpenRouter,
+  type ToolCall,
 } from "@/services/ai-chat";
 import { db } from "@/db";
-import { conversations, toolDecisions } from "@/db/schema";
+import { conversations } from "@/db/schema";
+import { savePendingToolCall } from "@/services/chat-decisions";
 
 export const maxDuration = 60;
 
@@ -112,7 +114,7 @@ async function streamCompletion(
   const decoder = new TextDecoder();
   let buffer = "";
   let fullContent = "";
-  let toolCalls: Array<{ id: string; type: string; function: { name: string; arguments: string } }> = [];
+  let toolCalls: ToolCall[] = [];
   let currentToolCallIndex = -1;
 
   while (true) {
@@ -169,14 +171,17 @@ async function streamCompletion(
   if (toolCalls.length > 0) {
     // Process one tool at a time; each write gets its own explicit confirmation.
     toolCalls = toolCalls.slice(0, 1);
-    const assistantMsg = await saveMessage(conversationId, "assistant", {
-      content: fullContent || null,
-      toolCalls: toolCalls,
-    });
+    const [call] = toolCalls;
+    const handler = getToolHandler(call.function.name, toolCtx);
+    if (handler?.requiresConfirmation) {
+      const pending = await savePendingToolCall(conversationId, fullContent || null, call);
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "tool_call_pending", ...pending })}\n\n`));
+      return; // Stop streaming - wait for confirmation
+    }
 
-    // Check if any require confirmation
+    await saveMessage(conversationId, "assistant", { content: fullContent || null, toolCalls });
+
     for (const tc of toolCalls) {
-      const handler = getToolHandler(tc.function.name, toolCtx);
       if (!handler) {
         // Unknown tool - save error result
         await saveMessage(conversationId, "tool", {
@@ -196,24 +201,6 @@ async function streamCompletion(
           name: tc.function.name,
         });
         continue;
-      }
-
-      if (handler.requiresConfirmation) {
-        const parsedArgs = z.record(z.string(), z.unknown()).parse(JSON.parse(tc.function.arguments));
-        await db.insert(toolDecisions).values({ messageId: assistantMsg.id, toolCallId: tc.id, name: tc.function.name, args: parsedArgs });
-
-        controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({
-              type: "tool_call_pending",
-              messageId: assistantMsg.id,
-              toolCallId: tc.id,
-              name: tc.function.name,
-              arguments: parsedArgs,
-            })}\n\n`
-          )
-        );
-        return; // Stop streaming - wait for confirmation
       }
 
       // Auto-execute read tools
@@ -271,11 +258,7 @@ async function streamCompletion(
       }
     }
 
-    // If no pending tool calls, continue the conversation
-    const hasPending = toolCalls.some((tc) => getToolHandler(tc.function.name, toolCtx)?.requiresConfirmation);
-    if (!hasPending) {
-      await streamCompletion(config, openRouterMessages, conversationId, toolCtx, controller, encoder, depth + 1);
-    }
+    await streamCompletion(config, openRouterMessages, conversationId, toolCtx, controller, encoder, depth + 1);
   } else {
     // No tool calls - save the final assistant message
     if (fullContent) {
