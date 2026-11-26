@@ -31,12 +31,20 @@ jobs:
       - run: |
           pnpm --filter @openclaw-crm/web exec next dev --port 55301 > "$RUNNER_TEMP/next-security.log" 2>&1 &
           for _ in $(seq 1 60); do
-            if curl --silent -o /dev/null "$SECURITY_TEST_APP_URL/api/v1/workspace"; then exit 0; fi
+            status=$(curl --silent -o /dev/null -w '%{http_code}' "$SECURITY_TEST_APP_URL/api/v1/workspace") || true
+            if [ "$status" = 401 ]; then exit 0; fi
             sleep 1
           done
           tail -n 50 "$RUNNER_TEMP/next-security.log"
           exit 1
-      - run: pnpm --filter @openclaw-crm/web exec tsx --test e2e/security-*.test.ts
+      - name: Run PostgreSQL and policy regressions
+        working-directory: apps/web
+        env:
+          TSX_TSCONFIG_PATH: e2e/tsconfig.node.json
+        run: |
+          node --import tsx --experimental-test-module-mocks --test \
+            e2e/security-*.test.ts e2e/record-query-policy.test.ts \
+            e2e/record-reference-isolation.test.ts e2e/chat-pending-state.test.ts
       - run: pnpm --filter @openclaw-crm/web exec playwright install --with-deps chromium
       - name: Verify default and consent-gated network traffic
         env:
