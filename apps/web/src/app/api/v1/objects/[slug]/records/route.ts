@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
-import { listRecords, createRecord } from "@/services/records";
+import { listRecords, createRecord, InvalidRecordReferenceError } from "@/services/records";
 
 export async function GET(
   req: NextRequest,
@@ -44,6 +44,10 @@ export async function POST(
     return badRequest("values object is required");
   }
 
-  const record = await createRecord(obj.id, values, ctx.userId);
-  return success(record, 201);
+  try {
+    return success(await createRecord(obj.id, values, ctx.userId), 201);
+  } catch (err) {
+    if (err instanceof InvalidRecordReferenceError) return badRequest(err.message);
+    throw err;
+  }
 }

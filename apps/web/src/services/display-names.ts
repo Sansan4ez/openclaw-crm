@@ -12,12 +12,11 @@ export interface RecordDisplayInfo {
 
 /**
  * Batch-resolve display names for an array of record IDs.
- * Uses ~4 queries total regardless of input size, replacing
- * the old per-record helpers that caused N+1 issues.
+ * Only includes records found in the requested workspace.
  */
 export async function batchGetRecordDisplayNames(
   recordIds: string[],
-  workspaceId?: string,
+  workspaceId: string,
   store: Database = db,
 ): Promise<Map<string, RecordDisplayInfo>> {
   const result = new Map<string, RecordDisplayInfo>();
@@ -27,39 +26,21 @@ export async function batchGetRecordDisplayNames(
 
   // 1. Batch get records → collect objectIds
   const recordRows = await store
-    .select({ id: records.id, objectId: records.objectId })
+    .select({ id: records.id, objectId: records.objectId, slug: objects.slug, objectName: objects.singularName })
     .from(records)
     .innerJoin(objects, eq(records.objectId, objects.id))
-    .where(and(inArray(records.id, uniqueIds), workspaceId === undefined ? undefined : eq(objects.workspaceId, workspaceId)));
+    .where(and(inArray(records.id, uniqueIds), eq(objects.workspaceId, workspaceId)));
 
-  if (recordRows.length === 0) {
-    for (const id of uniqueIds) {
-      result.set(id, { displayName: "Unknown", objectSlug: "", objectName: "" });
-    }
-    return result;
-  }
+  if (recordRows.length === 0) return result;
 
   const objectIds = [...new Set(recordRows.map((r) => r.objectId))];
   const recordObjectMap = new Map(recordRows.map((r) => [r.id, r.objectId]));
 
-  // 2. Batch get objects + attributes in parallel
-  const [objectRows, attrRows] = await Promise.all([
-    store
-      .select({ id: objects.id, slug: objects.slug, singularName: objects.singularName })
-      .from(objects)
-      .where(inArray(objects.id, objectIds)),
-    store
-      .select({
-        id: attributes.id,
-        objectId: attributes.objectId,
-        slug: attributes.slug,
-        type: attributes.type,
-      })
-      .from(attributes)
-      .where(inArray(attributes.objectId, objectIds)),
-  ]);
-
-  const objectMap = new Map(objectRows.map((o) => [o.id, o]));
+  // 2. Batch get attributes for the scoped records' objects
+  const attrRows = await store
+    .select({ id: attributes.id, objectId: attributes.objectId, slug: attributes.slug, type: attributes.type })
+    .from(attributes)
+    .where(inArray(attributes.objectId, objectIds));
 
   // 3. Find the "name" attribute per object (slug="name" or type="personal_name")
   const nameAttrByObject = new Map<string, { id: string; type: string }>();
@@ -102,14 +83,7 @@ export async function batchGetRecordDisplayNames(
   }
 
   // 5. Resolve display names
-  for (const id of uniqueIds) {
-    const objectId = recordObjectMap.get(id);
-    if (!objectId) {
-      result.set(id, { displayName: "Unknown", objectSlug: "", objectName: "" });
-      continue;
-    }
-
-    const obj = objectMap.get(objectId);
+  for (const { id, objectId, slug, objectName } of recordRows) {
     const nameAttr = nameAttrByObject.get(objectId);
     let displayName = "Unnamed";
 
@@ -126,8 +100,8 @@ export async function batchGetRecordDisplayNames(
 
     result.set(id, {
       displayName,
-      objectSlug: obj?.slug || "",
-      objectName: obj?.singularName || "",
+      objectSlug: slug,
+      objectName,
     });
   }
 

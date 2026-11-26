@@ -16,7 +16,12 @@ test("record query authorizes upsert before dispatching a write", async (t) => {
   const queryPolicy = declaredRoutePolicy("/objects/:slug/records/query", "POST");
   let context: AuthContext = reader;
   const listRecords = t.mock.fn(async () => ({ records: [], total: 0 }));
-  const assertRecord = t.mock.fn(async () => ({ id: "fixture-record" }));
+  class InvalidRecordReferenceError extends Error {}
+  let rejectReference = false;
+  const assertRecord = t.mock.fn(async () => {
+    if (rejectReference) throw new InvalidRecordReferenceError("Invalid record reference");
+    return { id: "fixture-record" };
+  });
 
   t.mock.module(resolve("../src/lib/api-utils"), {
     namedExports: {
@@ -24,6 +29,7 @@ test("record query authorizes upsert before dispatching a write", async (t) => {
       unauthorized: () => new Response(null, { status: 401 }),
       notFound: () => new Response(null, { status: 404 }),
       forbidden: () => new Response(null, { status: 403 }),
+      badRequest: () => new Response(null, { status: 400 }),
       success: (data: unknown, status = 200) => Response.json({ data }, { status }),
     },
   });
@@ -31,7 +37,7 @@ test("record query authorizes upsert before dispatching a write", async (t) => {
     namedExports: { getObjectBySlug: async () => ({ id: "fixture-object" }) },
   });
   t.mock.module(resolve("../src/services/records"), {
-    namedExports: { assertRecord, listRecords },
+    namedExports: { assertRecord, listRecords, InvalidRecordReferenceError },
   });
 
   const { POST } = await import("../src/app/api/v1/objects/[slug]/records/query/route");
@@ -59,4 +65,7 @@ test("record query authorizes upsert before dispatching a write", async (t) => {
   assert.equal((await invoke(upsert)).status, 200);
   assert.equal(assertRecord.mock.callCount(), 2);
   assert.equal(listRecords.mock.callCount(), 1);
+
+  rejectReference = true;
+  assert.equal((await invoke(upsert)).status, 400);
 });
