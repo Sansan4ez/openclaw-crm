@@ -158,7 +158,7 @@ This starts PostgreSQL and the Next.js dev server.
 docker compose -f docker-compose.prod.yml up --build -d
 ```
 
-Generate a URL-safe PostgreSQL password and a separate auth secret (for example, run `openssl rand -hex 32` twice). The bundled production PostgreSQL uses the private Compose network and `DATABASE_SSL=disable`; leave `DATABASE_SSL` unset for external production databases so the app requires TLS. Apply migrations before routing traffic to the new app. See the [tenant cutover runbook](docs/rfc/0001-tenant-cutover.md) when upgrading an existing installation and `.env.example` for configuration.
+Generate a URL-safe PostgreSQL password and a separate auth secret (for example, run `openssl rand -hex 32` twice). The bundled production PostgreSQL uses the private Compose network and `DATABASE_SSL=disable`; leave `DATABASE_SSL` unset for external production databases so the app requires TLS. For the first installation, start with an empty database and apply the checked-in migrations before routing traffic to the app. Do not use `db:push` to provision it. If the database unexpectedly contains application tables or data, stop and verify its origin rather than overwriting it. See `.env.example` for configuration and the [tenant cutover runbook](docs/rfc/0001-tenant-cutover.md) only for existing installations.
 
 ## AI Chat Setup
 

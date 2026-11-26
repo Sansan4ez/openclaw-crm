@@ -12,16 +12,17 @@ cd openclaw-crm
 # 2. Install dependencies
 pnpm install
 
-# 3. Start PostgreSQL
+# 3. Set up environment before starting Compose
+cp .env.example .env
+cp .env.example apps/web/.env
+# Set POSTGRES_PASSWORD and BETTER_AUTH_SECRET in root .env.
+# Set the matching DATABASE_URL, app URLs and BETTER_AUTH_SECRET in apps/web/.env.
+
+# 4. Start PostgreSQL
 docker compose up db -d
 
-# 4. Set up environment
-cp .env.example .env
-# Edit .env with your DATABASE_URL and BETTER_AUTH_SECRET
-# (symlinked into apps/web/.env automatically)
-
-# 5. Push schema and seed data
-pnpm db:push
+# 5. Apply migrations and seed data
+pnpm db:migrate
 pnpm db:seed
 
 # 6. Start dev server (runs on port 3001)
@@ -151,11 +152,11 @@ If you modify the Drizzle schema in `apps/web/src/db/schema/`:
 # Generate migration file
 pnpm db:generate
 
-# Apply to local database
-pnpm db:push
+# Apply the migration to the local database
+pnpm db:migrate
 ```
 
-Include the migration files in your PR.
+Include the migration files in your PR. Use migrations from an empty database for development and installation; do not use `db:push` for environments that will be kept.
 
 ### Schema patterns
 
