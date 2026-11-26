@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, notFound, forbidden, success } from "@/lib/api-utils";
+import { allowsScope } from "@/lib/api-policy";
 import { getObjectBySlug } from "@/services/objects";
 import { listRecords, assertRecord } from "@/services/records";
 import type { FilterGroup, SortConfig } from "@openclaw-crm/shared";
@@ -25,6 +26,8 @@ export async function POST(
 
   // Assert mode: upsert by matching attribute
   if (body.mode === "assert" && body.matchAttribute && body.values) {
+    if (!allowsScope(ctx, "crm:write")) return forbidden();
+
     const record = await assertRecord(
       obj.id,
       body.matchAttribute,
