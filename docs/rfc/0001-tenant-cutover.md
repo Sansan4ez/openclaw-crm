@@ -5,6 +5,15 @@
 3. Перед открытием доступа соберите read-only отчёт. Запросы возвращают ID, не тексты CRM. Сверьте каждую связь с владельцем, не исправляйте автоматически. Проверяйте отсечённые связи и число `401/403/409` на тестовом развёртывании; не логируйте аргументы, результаты, историю или секреты.
 
 ```sql
+SELECT v.id AS value_id, v.record_id, v.referenced_record_id
+FROM record_values v
+JOIN records source ON source.id = v.record_id
+JOIN objects source_object ON source_object.id = source.object_id
+LEFT JOIN records target ON target.id = v.referenced_record_id
+LEFT JOIN objects target_object ON target_object.id = target.object_id
+WHERE v.referenced_record_id IS NOT NULL
+  AND target_object.workspace_id IS DISTINCT FROM source_object.workspace_id;
+
 SELECT e.id AS entry_id, e.list_id, e.record_id
 FROM list_entries e JOIN lists l ON l.id = e.list_id
 JOIN records r ON r.id = e.record_id

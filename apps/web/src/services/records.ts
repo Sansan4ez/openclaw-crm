@@ -1,10 +1,9 @@
 import { db } from "@/db";
-import type { Database } from "@/lib/resource-context";
+import type { Database, Transaction } from "@/lib/resource-context";
 import { records, recordValues, attributes, objects } from "@/db/schema";
 import { eq, and, inArray, desc, asc, sql } from "drizzle-orm";
 import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@openclaw-crm/shared";
 import type { FilterGroup, SortConfig } from "@openclaw-crm/shared";
-import { extractPersonalName } from "@/lib/display-name";
 import { buildFilterSQL, buildSortExpressions } from "@/lib/query-builder";
 import { batchGetRecordDisplayNames } from "./display-names";
 
@@ -77,14 +76,20 @@ function extractValue(row: typeof recordValues.$inferSelect, attrType: Attribute
   }
 }
 
-/** Build the insert fields for a single value row. Returns null if the value is invalid. */
+export class InvalidRecordReferenceError extends Error {
+  constructor() {
+    super("Invalid record reference");
+  }
+}
+
+/** Build the insert fields for a single value row. */
 function buildValueRow(
   recordId: string,
   attrInfo: AttributeInfo,
   value: unknown,
   sortOrder: number,
   createdBy: string | null
-): typeof recordValues.$inferInsert | null {
+): typeof recordValues.$inferInsert {
   const column = ATTRIBUTE_TYPE_COLUMN_MAP[attrInfo.type];
   const base: typeof recordValues.$inferInsert = {
     recordId,
@@ -113,12 +118,10 @@ function buildValueRow(
       base.jsonValue = value;
       break;
     case "referenced_record_id": {
-      const id = value as string;
-      // Validate UUID format to prevent FK violations
-      if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
-        return null; // Skip invalid record references
+      if (typeof value !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+        throw new InvalidRecordReferenceError();
       }
-      base.referencedRecordId = id;
+      base.referencedRecordId = value;
       break;
     }
   }
@@ -133,7 +136,7 @@ const workspaceRecords = (workspaceId: string) => db.select({ id: records.id }).
 async function hydrateRecords(
   recordRows: (typeof records.$inferSelect)[],
   valueRows: (typeof recordValues.$inferSelect)[],
-  byId: Map<string, AttributeInfo>, store: Database = db,
+  byId: Map<string, AttributeInfo>, objectId: string, store: Database = db,
 ): Promise<FlatRecord[]> {
   // Group values by recordId
   const valuesMap = new Map<string, (typeof recordValues.$inferSelect)[]>();
@@ -149,72 +152,11 @@ async function hydrateRecords(
     if (v.referencedRecordId) refIds.add(v.referencedRecordId);
   }
 
-  // Batch-resolve referenced record display names
-  const refNameMap = new Map<string, { displayName: string; objectSlug: string }>();
-  if (refIds.size > 0) {
-    const refRecords = await store
-      .select({ id: records.id, objectId: records.objectId })
-      .from(records).innerJoin(objects, eq(objects.id, records.objectId))
-      .where(and(inArray(records.id, [...refIds]), inArray(objects.workspaceId, store.select({ workspaceId: objects.workspaceId }).from(objects).where(inArray(objects.id, [...new Set(recordRows.map((row) => row.objectId))])))));
-
-    if (refRecords.length > 0) {
-      const refRecordIds = refRecords.map((r) => r.id);
-      const refObjectIds = [...new Set(refRecords.map((r) => r.objectId))];
-
-      // Load name attributes for referenced objects
-      const nameAttrs = await store
-        .select({ id: attributes.id, objectId: attributes.objectId, slug: attributes.slug, type: attributes.type })
-        .from(attributes)
-        .where(inArray(attributes.objectId, refObjectIds));
-
-      const nameAttrByObj = new Map<string, { id: string; type: string }>();
-      for (const a of nameAttrs) {
-        if (a.slug === "name" || a.type === "personal_name") {
-          nameAttrByObj.set(a.objectId, { id: a.id, type: a.type });
-        }
-      }
-
-      // Load objects for slug
-      const refObjs = await store
-        .select({ id: objects.id, slug: objects.slug })
-        .from(objects)
-        .where(inArray(objects.id, refObjectIds));
-      const objSlugMap = new Map(refObjs.map((o) => [o.id, o.slug]));
-
-      // Load values for referenced records
-      const refVals = await store
-        .select()
-        .from(recordValues)
-        .where(inArray(recordValues.recordId, refRecordIds));
-
-      const refValsByRecord = new Map<string, (typeof recordValues.$inferSelect)[]>();
-      for (const v of refVals) {
-        const arr = refValsByRecord.get(v.recordId) || [];
-        arr.push(v);
-        refValsByRecord.set(v.recordId, arr);
-      }
-
-      for (const rec of refRecords) {
-        const nameAttr = nameAttrByObj.get(rec.objectId);
-        let displayName = "Unnamed";
-        if (nameAttr) {
-          const vals = refValsByRecord.get(rec.id) || [];
-          const nameVal = vals.find((v) => v.attributeId === nameAttr.id);
-          if (nameVal) {
-            if (nameAttr.type === "personal_name" && nameVal.jsonValue) {
-              displayName = extractPersonalName(nameVal.jsonValue) || "Unnamed";
-            } else if (nameVal.textValue) {
-              displayName = nameVal.textValue;
-            }
-          }
-        }
-        refNameMap.set(rec.id, {
-          displayName,
-          objectSlug: objSlugMap.get(rec.objectId) || "",
-        });
-      }
-    }
-  }
+  const [source] = refIds.size ? await store.select({ workspaceId: objects.workspaceId })
+    .from(objects).where(eq(objects.id, objectId)) : [];
+  const refNameMap = source
+    ? await batchGetRecordDisplayNames([...refIds], source.workspaceId, store)
+    : undefined;
 
   return recordRows.map((rec) => {
     const rowValues = valuesMap.get(rec.id) || [];
@@ -233,23 +175,12 @@ async function hydrateRecords(
       if (!attrInfo) continue;
 
       if (attrInfo.type === "record_reference") {
-        // Resolve to { id, displayName, objectSlug } objects
-        if (attrInfo.isMultiselect) {
-          values[attrInfo.slug] = rows
-            .sort((a, b) => a.sortOrder - b.sortOrder)
-            .map((r) => {
-              const refId = r.referencedRecordId;
-              const resolved = refId ? refNameMap.get(refId) : null;
-              return refId ? { id: refId, displayName: resolved?.displayName || "Unnamed", objectSlug: resolved?.objectSlug || "" } : null;
-            })
-            .filter(Boolean);
-        } else {
-          const refId = rows[0].referencedRecordId;
-          const resolved = refId ? refNameMap.get(refId) : null;
-          values[attrInfo.slug] = refId
-            ? { id: refId, displayName: resolved?.displayName || "Unnamed", objectSlug: resolved?.objectSlug || "" }
-            : null;
-        }
+        const resolved = rows.sort((a, b) => a.sortOrder - b.sortOrder).flatMap(({ referencedRecordId: id }) => {
+          if (!id) return [];
+          const info = refNameMap?.get(id);
+          return info ? [{ id, displayName: info.displayName, objectSlug: info.objectSlug }] : [];
+        });
+        if (resolved.length) values[attrInfo.slug] = attrInfo.isMultiselect ? resolved : resolved[0];
       } else if (attrInfo.isMultiselect) {
         values[attrInfo.slug] = rows
           .sort((a, b) => a.sortOrder - b.sortOrder)
@@ -329,7 +260,7 @@ export async function listRecords(
     .where(whereClause);
 
   return {
-    records: await hydrateRecords(recordRows, valueRows, byId),
+    records: await hydrateRecords(recordRows, valueRows, byId, objectId),
     total: Number(countResult.count),
   };
 }
@@ -346,7 +277,7 @@ export async function getRecord(objectId: string, recordId: string, store: Datab
   if (recordRows.length === 0) return null;
 
   const valueRows = await store.select().from(recordValues).where(eq(recordValues.recordId, recordId));
-  return (await hydrateRecords(recordRows, valueRows, byId, store))[0];
+  return (await hydrateRecords(recordRows, valueRows, byId, objectId, store))[0];
 }
 
 export async function createRecord(
@@ -354,18 +285,18 @@ export async function createRecord(
   input: Record<string, unknown>,
   createdBy: string | null, store: Database = db,
 ) {
-  const { bySlug } = await loadAttributes(objectId, store);
+  return store.transaction((tx) => insertRecord(tx, objectId, input, createdBy));
+}
 
-  const [record] = await store
-    .insert(records)
-    .values({ objectId, createdBy })
-    .returning();
+async function insertRecord(tx: Transaction, objectId: string, input: Record<string, unknown>, createdBy: string | null) {
+  const { bySlug } = await loadAttributes(objectId, tx);
+  const id = crypto.randomUUID();
+  const { rows } = prepareValues(id, input, bySlug, createdBy);
+  await validateReferenceTargets(tx, objectId, rows);
 
-  // Insert value rows
-  await writeValues(record.id, input, bySlug, createdBy, store);
-
-  // Return hydrated
-  return getRecord(objectId, record.id, store);
+  await tx.insert(records).values({ id, objectId, createdBy });
+  if (rows.length) await tx.insert(recordValues).values(rows);
+  return getRecord(objectId, id, tx);
 }
 
 export async function updateRecord(
@@ -374,40 +305,27 @@ export async function updateRecord(
   input: Record<string, unknown>,
   updatedBy: string | null, store: Database = db,
 ) {
-  const { bySlug } = await loadAttributes(objectId, store);
+  return store.transaction((tx) => replaceRecordValues(tx, objectId, recordId, input, updatedBy));
+}
 
-  const existing = await store
-    .select()
-    .from(records)
-    .where(and(eq(records.id, recordId), eq(records.objectId, objectId)))
-    .limit(1);
+async function replaceRecordValues(
+  tx: Transaction, objectId: string, recordId: string, input: Record<string, unknown>, updatedBy: string | null,
+) {
+  const scope = and(eq(records.id, recordId), eq(records.objectId, objectId));
+  const [existing] = await tx.select({ id: records.id }).from(records).where(scope);
+  if (!existing) return null;
 
-  if (existing.length === 0) return null;
+  const { bySlug } = await loadAttributes(objectId, tx);
+  const { rows, attributeIds } = prepareValues(recordId, input, bySlug, updatedBy);
+  await validateReferenceTargets(tx, objectId, rows);
 
-  // Update timestamp
-  await store.update(records).set({ updatedAt: new Date() })
-    .where(and(eq(records.id, recordId), eq(records.objectId, objectId)));
-
-  // Delete existing values for the attributes being updated, then insert new
-  for (const slug of Object.keys(input)) {
-    const attrInfo = bySlug.get(slug);
-    if (!attrInfo) continue;
-
-    // Delete old values for this attribute
-    await store
-      .delete(recordValues)
-      .where(
-        and(
-          eq(recordValues.recordId, recordId),
-          eq(recordValues.attributeId, attrInfo.id)
-        )
-      );
+  const [updated] = await tx.update(records).set({ updatedAt: new Date() }).where(scope).returning({ id: records.id });
+  if (!updated) return null;
+  if (attributeIds.length) {
+    await tx.delete(recordValues).where(and(eq(recordValues.recordId, recordId), inArray(recordValues.attributeId, attributeIds)));
   }
-
-  // Write new values
-  await writeValues(recordId, input, bySlug, updatedBy, store);
-
-  return getRecord(objectId, recordId, store);
+  if (rows.length) await tx.insert(recordValues).values(rows);
+  return getRecord(objectId, recordId, tx);
 }
 
 export async function deleteRecord(objectId: string, recordId: string, store: Database = db) {
@@ -415,34 +333,40 @@ export async function deleteRecord(objectId: string, recordId: string, store: Da
   return deleted ?? null;
 }
 
-/** Write attribute values for a record */
-async function writeValues(
-  recordId: string,
-  input: Record<string, unknown>,
-  bySlug: Map<string, AttributeInfo>,
-  createdBy: string | null, store: Database = db,
+function prepareValues(
+  recordId: string, input: Record<string, unknown>, bySlug: Map<string, AttributeInfo>, createdBy: string | null,
 ) {
   const rows: (typeof recordValues.$inferInsert)[] = [];
+  const attributeIds: string[] = [];
 
   for (const [slug, value] of Object.entries(input)) {
     const attrInfo = bySlug.get(slug);
     if (!attrInfo) continue;
+    attributeIds.push(attrInfo.id);
     if (value === null || value === undefined) continue;
 
-    if (attrInfo.isMultiselect && Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) {
-        const row = buildValueRow(recordId, attrInfo, value[i], i, createdBy);
-        if (row) rows.push(row);
-      }
-    } else {
-      const row = buildValueRow(recordId, attrInfo, value, 0, createdBy);
-      if (row) rows.push(row);
+    const values = attrInfo.isMultiselect && Array.isArray(value) ? value : [value];
+    for (const [index, item] of values.entries()) {
+      rows.push(buildValueRow(recordId, attrInfo, item, index, createdBy));
     }
   }
 
-  if (rows.length > 0) {
-    await store.insert(recordValues).values(rows);
-  }
+  return { rows, attributeIds };
+}
+
+async function validateReferenceTargets(tx: Transaction, objectId: string, rows: (typeof recordValues.$inferInsert)[]) {
+  const ids = [...new Set(rows.flatMap(({ referencedRecordId }) => referencedRecordId ? [referencedRecordId] : []))];
+  if (!ids.length) return;
+
+  // Keep the source workspace and matching targets stable until the write commits.
+  const [source] = await tx.select({ workspaceId: objects.workspaceId })
+    .from(objects).where(eq(objects.id, objectId)).for("share");
+  if (!source) throw new InvalidRecordReferenceError();
+  const targets = await tx.select({ id: records.id }).from(records)
+    .innerJoin(objects, eq(objects.id, records.objectId))
+    .where(and(inArray(records.id, ids), eq(objects.workspaceId, source.workspaceId)))
+    .orderBy(records.id).for("share");
+  if (targets.length !== ids.length) throw new InvalidRecordReferenceError();
 }
 
 /** Get records that reference a given record (reverse lookups) */
@@ -471,15 +395,9 @@ export async function getRelatedRecords(recordId: string, workspaceId: string) {
   // 3. Batch-resolve display names
   const displayMap = await batchGetRecordDisplayNames(refRecords.map((r) => r.id), workspaceId);
 
-  return refRecords.map((rec) => {
+  return refRecords.flatMap((rec) => {
     const info = displayMap.get(rec.id);
-    return {
-      recordId: rec.id,
-      objectSlug: info?.objectSlug ?? "",
-      objectName: info?.objectName ?? "",
-      displayName: info?.displayName ?? "Unnamed",
-      createdAt: rec.createdAt,
-    };
+    return info ? [{ recordId: rec.id, ...info, createdAt: rec.createdAt }] : [];
   });
 }
 
@@ -547,59 +465,26 @@ export async function assertRecord(
   matchAttribute: string,
   matchValue: unknown,
   input: Record<string, unknown>,
-  createdBy: string | null
+  createdBy: string | null,
 ) {
-  const { bySlug } = await loadAttributes(objectId);
+  return db.transaction(async (tx) => {
+    const { bySlug } = await loadAttributes(objectId, tx);
+    const attrInfo = bySlug.get(matchAttribute);
+    if (!attrInfo) throw new Error(`Unknown attribute: ${matchAttribute}`);
 
-  const attrInfo = bySlug.get(matchAttribute);
-  if (!attrInfo) throw new Error(`Unknown attribute: ${matchAttribute}`);
+    const column = ATTRIBUTE_TYPE_COLUMN_MAP[attrInfo.type];
+    const match = column === "text_value" ? eq(recordValues.textValue, matchValue as string)
+      : column === "number_value" ? eq(recordValues.numberValue, String(matchValue)) : undefined;
 
-  const column = ATTRIBUTE_TYPE_COLUMN_MAP[attrInfo.type];
-
-  // Find existing record with this attribute value
-  let existingRecordId: string | null = null;
-
-  if (column === "text_value") {
-    const rows = await db
-      .select({ recordId: recordValues.recordId })
-      .from(recordValues)
-      .where(
-        and(
-          eq(recordValues.attributeId, attrInfo.id),
-          eq(recordValues.textValue, matchValue as string)
-        )
-      )
-      .limit(1);
-    existingRecordId = rows[0]?.recordId ?? null;
-  } else if (column === "number_value") {
-    const rows = await db
-      .select({ recordId: recordValues.recordId })
-      .from(recordValues)
-      .where(
-        and(
-          eq(recordValues.attributeId, attrInfo.id),
-          eq(recordValues.numberValue, String(matchValue))
-        )
-      )
-      .limit(1);
-    existingRecordId = rows[0]?.recordId ?? null;
-  }
-
-  if (existingRecordId) {
-    // Verify it belongs to the right object
-    const rec = await db
-      .select()
-      .from(records)
-      .where(and(eq(records.id, existingRecordId), eq(records.objectId, objectId)))
-      .limit(1);
-
-    if (rec.length > 0) {
-      return updateRecord(objectId, existingRecordId, input, createdBy);
+    if (match) {
+      const [existing] = await tx.select({ id: records.id }).from(recordValues)
+        .innerJoin(records, eq(records.id, recordValues.recordId))
+        .where(and(eq(records.objectId, objectId), eq(recordValues.attributeId, attrInfo.id), match))
+        .limit(1);
+      if (existing) return replaceRecordValues(tx, objectId, existing.id, input, createdBy);
     }
-  }
-
-  // Create new
-  return createRecord(objectId, { ...input, [matchAttribute]: matchValue }, createdBy);
+    return insertRecord(tx, objectId, { ...input, [matchAttribute]: matchValue }, createdBy);
+  });
 }
 
 // ─── Reorder ──────────────────────────────────────────────────────────

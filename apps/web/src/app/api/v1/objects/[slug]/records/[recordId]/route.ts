@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthContext, unauthorized, notFound, badRequest, success } from "@/lib/api-utils";
 import { getObjectBySlug } from "@/services/objects";
-import { getRecord, updateRecord, deleteRecord } from "@/services/records";
+import { getRecord, updateRecord, deleteRecord, InvalidRecordReferenceError } from "@/services/records";
 
 export async function GET(
   req: NextRequest,
@@ -38,10 +38,13 @@ export async function PATCH(
     return badRequest("values object is required");
   }
 
-  const record = await updateRecord(obj.id, recordId, values, ctx.userId);
-  if (!record) return notFound("Record not found");
-
-  return success(record);
+  try {
+    const record = await updateRecord(obj.id, recordId, values, ctx.userId);
+    return record ? success(record) : notFound("Record not found");
+  } catch (err) {
+    if (err instanceof InvalidRecordReferenceError) return badRequest(err.message);
+    throw err;
+  }
 }
 
 export async function DELETE(

@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
-import { getAuthContext, unauthorized, notFound, forbidden, success } from "@/lib/api-utils";
+import { getAuthContext, unauthorized, notFound, forbidden, badRequest, success } from "@/lib/api-utils";
 import { allowsScope } from "@/lib/api-policy";
 import { getObjectBySlug } from "@/services/objects";
-import { listRecords, assertRecord } from "@/services/records";
+import { listRecords, assertRecord, InvalidRecordReferenceError } from "@/services/records";
 import type { FilterGroup, SortConfig } from "@openclaw-crm/shared";
 
 /** POST /api/v1/objects/[slug]/records/query
@@ -28,14 +28,13 @@ export async function POST(
   if (body.mode === "assert" && body.matchAttribute && body.values) {
     if (!allowsScope(ctx, "crm:write")) return forbidden();
 
-    const record = await assertRecord(
-      obj.id,
-      body.matchAttribute,
-      body.matchValue,
-      body.values,
-      ctx.userId
-    );
-    return success(record, 200);
+    try {
+      const record = await assertRecord(obj.id, body.matchAttribute, body.matchValue, body.values, ctx.userId);
+      return success(record, 200);
+    } catch (err) {
+      if (err instanceof InvalidRecordReferenceError) return badRequest(err.message);
+      throw err;
+    }
   }
 
   // Parse filter and sorts

@@ -1,4 +1,4 @@
-import { sql, eq, and, or, type SQL } from "drizzle-orm";
+import { sql, and, or, type SQL } from "drizzle-orm";
 import { ATTRIBUTE_TYPE_COLUMN_MAP, type AttributeType } from "@openclaw-crm/shared";
 import type { FilterCondition, FilterGroup, SortConfig } from "@openclaw-crm/shared";
 
@@ -33,6 +33,16 @@ export function buildFilterSQL(
   return filter.operator === "and" ? and(...validParts) : or(...validParts);
 }
 
+// An unavailable reference behaves like an absent value, including in filters and sorts.
+function visibleValue(colName: string): SQL {
+  return colName === "referenced_record_id" ? sql`AND EXISTS (
+    SELECT 1 FROM records target
+    JOIN objects target_object ON target_object.id = target.object_id
+    WHERE target.id = rv.referenced_record_id
+      AND target_object.workspace_id = (SELECT workspace_id FROM objects WHERE id = records.object_id)
+  )` : sql.empty();
+}
+
 function buildConditionSQL(
   cond: FilterCondition,
   attrMap: Map<string, AttributeInfo>
@@ -43,22 +53,13 @@ function buildConditionSQL(
   const colName = ATTRIBUTE_TYPE_COLUMN_MAP[attr.type];
   const attrId = attr.id;
 
-  // For is_empty / is_not_empty, check existence
-  if (cond.operator === "is_empty") {
-    return sql`NOT EXISTS (
+  if (cond.operator === "is_empty" || cond.operator === "is_not_empty") {
+    return sql`${cond.operator === "is_empty" ? sql`NOT` : sql.empty()} EXISTS (
       SELECT 1 FROM record_values rv
       WHERE rv.record_id = records.id
         AND rv.attribute_id = ${attrId}
         AND rv.${sql.raw(colName)} IS NOT NULL
-    )`;
-  }
-
-  if (cond.operator === "is_not_empty") {
-    return sql`EXISTS (
-      SELECT 1 FROM record_values rv
-      WHERE rv.record_id = records.id
-        AND rv.attribute_id = ${attrId}
-        AND rv.${sql.raw(colName)} IS NOT NULL
+        ${visibleValue(colName)}
     )`;
   }
 
@@ -175,6 +176,7 @@ function buildConditionSQL(
     WHERE rv.record_id = records.id
       AND rv.attribute_id = ${attrId}
       AND ${comparison}
+      ${visibleValue(colName)}
   )`;
 }
 
@@ -198,7 +200,7 @@ export function buildSortExpressions(
     const dir = sort.direction === "desc" ? sql`DESC` : sql`ASC`;
 
     parts.push(
-      sql`(SELECT rv.${sql.raw(colName)} FROM record_values rv WHERE rv.record_id = records.id AND rv.attribute_id = ${attr.id} LIMIT 1) ${dir}`
+      sql`(SELECT rv.${sql.raw(colName)} FROM record_values rv WHERE rv.record_id = records.id AND rv.attribute_id = ${attr.id} ${visibleValue(colName)} LIMIT 1) ${dir}`
     );
   }
 
