@@ -3,7 +3,8 @@ export type ApiScope = (typeof apiScopes)[number];
 export type GrantedScope = ApiScope | "*";
 type Policy = ApiScope | "session";
 
-// Each method has its own policy. In particular, the records query POST is read-only.
+// Each method has its own policy. The records query POST requires crm:read here;
+// its handler additionally requires crm:write for the upsert operation.
 const routes: Record<string, Partial<Record<string, Policy>>> = {
   "/ai-settings": { GET: "crm:read", PATCH: "session" },
   "/ai-settings/test": { POST: "session" },
