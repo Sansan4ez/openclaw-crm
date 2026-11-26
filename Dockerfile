@@ -11,7 +11,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* ./
 COPY apps/web/package.json ./apps/web/
 COPY packages/shared/package.json ./packages/shared/
 
-RUN pnpm install --frozen-lockfile || pnpm install
+RUN pnpm install --frozen-lockfile
 
 # ─── Stage 2: Build the application ──────────────────────────────────
 FROM base AS builder
@@ -45,14 +45,10 @@ COPY --from=builder /app/apps/web/public ./apps/web/public
 COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/apps/web/.next/static ./apps/web/.next/static
 
-# Copy drizzle config and schema for db:push at startup
-COPY --from=builder /app/apps/web/drizzle.config.ts ./apps/web/
-COPY --from=builder /app/apps/web/src/db ./apps/web/src/db
-COPY --from=builder /app/packages/shared ./packages/shared
+# Runtime content is resolved from the web app's working directory.
+COPY --from=builder /app/apps/web/content ./apps/web/content
 
-# Copy marketing content for runtime access (sitemap, dynamic pages)
-COPY --from=builder /app/marketing/content ./marketing/content
-
+WORKDIR /app/apps/web
 USER nextjs
 
 EXPOSE 3000
@@ -60,4 +56,4 @@ EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME="0.0.0.0"
 
-CMD ["node", "apps/web/server.js"]
+CMD ["node", "server.js"]
