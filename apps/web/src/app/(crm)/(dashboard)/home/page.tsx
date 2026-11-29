@@ -3,9 +3,12 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
+import { differenceInCalendarDays } from "date-fns";
+import { deadlineForPicker, useDashboardFormats } from "@/i18n/dashboard-formats";
+import { requireOk, uiErrorKey, type UiErrorKey } from "@/i18n/ui-request";
 import { useSession } from "@/lib/auth-client";
 import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   Check,
@@ -22,7 +25,6 @@ import {
   FileText,
   ListTodo,
   Bot,
-  Upload,
   UserPlus,
   Sparkles,
   X,
@@ -54,37 +56,18 @@ interface RecentRecord {
   objectIcon: string;
 }
 
-function getGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour < 12) return "Good morning";
-  if (hour < 18) return "Good afternoon";
-  return "Good evening";
-}
+type Widget = "tasks" | "notes" | "records" | "people" | "companies" | "deals";
+type WidgetError = UiErrorKey<"loadTasks" | "loadNotes" | "loadRecords" | "loadOverview">;
+type Totals = { pagination?: { total?: number } };
+type WidgetData = {
+  tasks: Totals & { tasks: Task[] };
+  notes: { notes: Note[] };
+  records: RecentRecord[] | { records: RecentRecord[] };
+} & Record<"people" | "companies" | "deals", Totals>;
 
-function formatTodayDate(): string {
-  return new Date().toLocaleDateString(undefined, {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-}
-
-function relativeTime(dateStr: string): string {
-  const now = Date.now();
-  const then = new Date(dateStr).getTime();
-  const diffMs = now - then;
-  const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return "just now";
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffH = Math.floor(diffMin / 60);
-  if (diffH < 24) return `${diffH}h ago`;
-  const diffD = Math.floor(diffH / 24);
-  if (diffD < 7) return `${diffD}d ago`;
-  return new Date(dateStr).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
+function deadlineOffset(value: string | null, now: Date) {
+  const date = deadlineForPicker(value);
+  return date ? differenceInCalendarDays(date, now) : null;
 }
 
 const OBJECT_ICONS: Record<string, React.ReactNode> = {
@@ -98,43 +81,38 @@ const ONBOARDING_STEPS = [
   {
     id: "add-contact",
     icon: UserPlus,
-    title: "Add your first contact",
-    description: "Import a spreadsheet or add someone manually",
     href: "/objects/people",
     color: "text-emerald-500",
   },
   {
     id: "track-deal",
     icon: Handshake,
-    title: "Track a deal",
-    description: "Create a deal to follow an opportunity through your pipeline",
     href: "/objects/deals",
     color: "text-amber-500",
   },
   {
     id: "try-ai",
     icon: Bot,
-    title: "Try the AI assistant",
-    description: "Ask questions about your data in plain English",
     href: "/chat",
     color: "text-violet-500",
   },
   {
     id: "invite-team",
     icon: Users,
-    title: "Invite your team",
-    description: "Add coworkers so everyone can collaborate",
     href: "/settings/members",
     color: "text-blue-500",
   },
 ];
 
 export default function HomePage() {
+  const t = useTranslations();
+  const format = useDashboardFormats();
   const { data: session } = useSession();
   const router = useRouter();
 
-  const [greeting, setGreeting] = useState("");
-  const [todayDate, setTodayDate] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<Widget, WidgetError>>>({});
+  const [taskError, setTaskError] = useState<UiErrorKey<"saveTask"> | null>(null);
+  const [updatingTask, setUpdatingTask] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [recentRecords, setRecentRecords] = useState<RecentRecord[]>([]);
@@ -158,70 +136,47 @@ export default function HomePage() {
     } catch {}
   }, []);
 
-  // Compute greeting/date client-side only to avoid hydration mismatch
   useEffect(() => {
-    setGreeting(getGreeting());
-    setTodayDate(formatTodayDate());
-  }, []);
-
-  useEffect(() => {
-    async function load() {
-      setLoading(true);
+    let active = true;
+    async function load<K extends Widget>(path: string, widget: K, fallback: WidgetError, apply: (data: WidgetData[K]) => void) {
       try {
-        const [tasksRes, notesRes, browseRes, peopleRes, companiesRes, dealsRes] =
-          await Promise.all([
-            fetch("/api/v1/tasks?limit=10"),
-            fetch("/api/v1/notes?limit=5"),
-            fetch("/api/v1/records/browse?limit=5"),
-            fetch("/api/v1/objects/people/records?limit=1"),
-            fetch("/api/v1/objects/companies/records?limit=1"),
-            fetch("/api/v1/objects/deals/records?limit=1"),
-          ]);
-
-        if (tasksRes.ok) {
-          const data = await tasksRes.json();
-          setTasks(data.data.tasks);
-          setStats((s) => ({ ...s, tasks: data.data.pagination?.total ?? data.data.tasks.length }));
-        }
-        if (notesRes.ok) {
-          const data = await notesRes.json();
-          setNotes(data.data.notes);
-        }
-        if (browseRes.ok) {
-          const data = await browseRes.json();
-          setRecentRecords(data.data.records ?? data.data ?? []);
-        }
-        if (peopleRes.ok) {
-          const data = await peopleRes.json();
-          setStats((s) => ({ ...s, people: data.data.pagination?.total ?? 0 }));
-        }
-        if (companiesRes.ok) {
-          const data = await companiesRes.json();
-          setStats((s) => ({ ...s, companies: data.data.pagination?.total ?? 0 }));
-        }
-        if (dealsRes.ok) {
-          const data = await dealsRes.json();
-          setStats((s) => ({ ...s, deals: data.data.pagination?.total ?? 0 }));
-        }
-      } finally {
-        setLoading(false);
+        const response = await requireOk(await fetch(path));
+        const { data } = await response.json();
+        if (active) apply(data);
+      } catch (error) {
+        if (active) setErrors((previous) => ({ ...previous, [widget]: uiErrorKey(error, fallback) }));
       }
     }
-    load();
+    Promise.all([
+      load("/api/v1/tasks?limit=10", "tasks", "loadTasks", (data) => {
+        setTasks(data.tasks);
+        setStats((s) => ({ ...s, tasks: data.pagination?.total ?? data.tasks.length }));
+      }),
+      load("/api/v1/notes?limit=5", "notes", "loadNotes", (data) => setNotes(data.notes)),
+      load("/api/v1/records/browse?limit=5", "records", "loadRecords", (data) => setRecentRecords(Array.isArray(data) ? data : data?.records ?? [])),
+      ...(["people", "companies", "deals"] as const).map((key) =>
+        load(`/api/v1/objects/${key}/records?limit=1`, key, "loadOverview", (data) =>
+          setStats((s) => ({ ...s, [key]: data.pagination?.total ?? 0 }))),
+      ),
+    ]).then(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, []);
 
   async function toggleTask(taskId: string, isCompleted: boolean) {
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === taskId ? { ...t, isCompleted: !isCompleted } : t
-      )
-    );
-
-    await fetch(`/api/v1/tasks/${taskId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isCompleted: !isCompleted }),
-    });
+    setUpdatingTask(true);
+    setTaskError(null);
+    try {
+      await requireOk(await fetch(`/api/v1/tasks/${taskId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isCompleted: !isCompleted }),
+      }));
+      setTasks((prev) => prev.map((task) => task.id === taskId ? { ...task, isCompleted: !isCompleted } : task));
+    } catch (error) {
+      setTaskError(uiErrorKey(error, "saveTask"));
+    } finally {
+      setUpdatingTask(false);
+    }
   }
 
   function openCommandPalette() {
@@ -242,28 +197,22 @@ export default function HomePage() {
   }
 
   const firstName = session?.user?.name?.split(" ")[0] ?? "";
-  const isNewUser = !loading && stats.people + stats.companies + stats.deals === 0;
+  const period = format.hour < 12 ? "morning" : format.hour < 18 ? "afternoon" : "evening";
+  const todayDate = format.date(format.now, { dateStyle: "full" });
+  const overviewError = errors.people ?? errors.companies ?? errors.deals;
+  const isNewUser = !loading && !overviewError && stats.people + stats.companies + stats.deals === 0;
   const hasData = !loading && stats.people + stats.companies + stats.deals > 0;
 
   // Contextual nudge for greeting
-  const overdueTasks = tasks.filter(
-    (t) => !t.isCompleted && t.deadline && new Date(t.deadline) < new Date()
-  );
-  const todayTasks = tasks.filter(
-    (t) => !t.isCompleted && t.deadline && new Date(t.deadline).toDateString() === new Date().toDateString()
-  );
+  const overdueTasks = tasks.filter((task) => !task.isCompleted && (deadlineOffset(task.deadline, format.now) ?? 0) < 0);
+  const todayTasks = tasks.filter((task) => !task.isCompleted && deadlineOffset(task.deadline, format.now) === 0);
 
   let nudge = "";
-  if (!loading && hasData) {
-    if (overdueTasks.length > 0) {
-      nudge = `You have ${overdueTasks.length} overdue task${overdueTasks.length > 1 ? "s" : ""}`;
-    } else if (todayTasks.length > 0) {
-      nudge = `${todayTasks.length} task${todayTasks.length > 1 ? "s" : ""} due today`;
-    } else if (stats.tasks > 0) {
-      nudge = `${stats.tasks} open task${stats.tasks > 1 ? "s" : ""} to work on`;
-    } else {
-      nudge = "Everything looks good today";
-    }
+  if (hasData && !errors.tasks) {
+    if (overdueTasks.length > 0) nudge = t("home.overdue", { count: overdueTasks.length });
+    else if (todayTasks.length > 0) nudge = t("home.dueToday", { count: todayTasks.length });
+    else if (stats.tasks > 0) nudge = t("home.openNudge", { count: stats.tasks });
+    else nudge = t("home.allGood");
   }
 
   // Onboarding steps that haven't been dismissed
@@ -275,8 +224,7 @@ export default function HomePage() {
       {/* ── Greeting ─────────────────────────────────── */}
       <div>
         <h1 className="text-2xl font-semibold">
-          {greeting}
-          {firstName ? `, ${firstName}` : ""}
+          {t("home.greeting", { period, named: firstName ? "yes" : "no", name: firstName })}
         </h1>
         {todayDate && (
           <p className="text-sm text-muted-foreground mt-1">
@@ -287,15 +235,19 @@ export default function HomePage() {
         )}
       </div>
 
+      {overviewError && <p role="alert" className="text-sm text-destructive">{t(`work.errors.${overviewError}`)}</p>}
+
       {/* ── Onboarding (new users only) ──────────────── */}
       {showOnboarding && (
         <Card className="border-primary/20 bg-primary/[0.02]">
           <div className="flex items-center justify-between px-5 py-3 border-b border-border">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-primary" />
-              <h2 className="text-sm font-medium">Get started</h2>
+              <h2 className="text-sm font-medium">{t("home.getStarted")}</h2>
             </div>
             <button
+              aria-label={t("home.dismissOnboarding")}
+              title={t("home.dismissOnboarding")}
               onClick={dismissOnboarding}
               className="text-muted-foreground hover:text-foreground transition-colors"
             >
@@ -313,16 +265,17 @@ export default function HomePage() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <Link href={step.href} className="text-sm font-medium hover:underline">
-                    {step.title}
+                    {t(`home.onboarding.${step.id}.title`)}
                   </Link>
                   <p className="text-xs text-muted-foreground mt-0.5">
-                    {step.description}
+                    {t(`home.onboarding.${step.id}.description`)}
                   </p>
                 </div>
                 <button
                   onClick={(e) => { e.stopPropagation(); dismissStep(step.id); }}
-                  className="shrink-0 opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground mt-0.5"
-                  title="Dismiss"
+                  className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-muted-foreground hover:text-foreground mt-0.5"
+                  aria-label={t("home.dismissStep", { title: t(`home.onboarding.${step.id}.title`) })}
+                  title={t("home.dismissStep", { title: t(`home.onboarding.${step.id}.title`) })}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -334,7 +287,7 @@ export default function HomePage() {
 
       {/* ── Stats Cards ──────────────────────────────── */}
       {hasData && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <Link href="/tasks">
             <Card className="hover:shadow-md transition-shadow cursor-pointer border-blue-200/50 bg-blue-50/30 dark:border-blue-900/50 dark:bg-blue-950/20">
               <CardContent className="p-4 flex items-center gap-3">
@@ -342,9 +295,9 @@ export default function HomePage() {
                   <ListTodo className="h-5 w-5 text-blue-600 dark:text-blue-400" />
                 </div>
                 <div>
-                  <p className="text-2xl font-bold">{stats.tasks}</p>
+                  <p className="text-2xl font-bold">{errors.tasks ? "—" : format.number(stats.tasks)}</p>
                   <p className="text-xs text-muted-foreground">
-                    {stats.tasks === 1 ? "open task" : "open tasks"}
+                    {t("home.taskCount", { count: stats.tasks })}
                   </p>
                 </div>
               </CardContent>
@@ -358,9 +311,9 @@ export default function HomePage() {
                   <Users className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
                 </div>
                 <div>
-                  <p className="text-2xl font-bold">{stats.people}</p>
+                  <p className="text-2xl font-bold">{errors.people ? "—" : format.number(stats.people)}</p>
                   <p className="text-xs text-muted-foreground">
-                    {stats.people === 1 ? "contact" : "contacts"}
+                    {t("home.peopleCount", { count: stats.people })}
                   </p>
                 </div>
               </CardContent>
@@ -374,9 +327,9 @@ export default function HomePage() {
                   <Building2 className="h-5 w-5 text-violet-600 dark:text-violet-400" />
                 </div>
                 <div>
-                  <p className="text-2xl font-bold">{stats.companies}</p>
+                  <p className="text-2xl font-bold">{errors.companies ? "—" : format.number(stats.companies)}</p>
                   <p className="text-xs text-muted-foreground">
-                    {stats.companies === 1 ? "company" : "companies"}
+                    {t("home.companyCount", { count: stats.companies })}
                   </p>
                 </div>
               </CardContent>
@@ -390,9 +343,9 @@ export default function HomePage() {
                   <Handshake className="h-5 w-5 text-amber-600 dark:text-amber-400" />
                 </div>
                 <div>
-                  <p className="text-2xl font-bold">{stats.deals}</p>
+                  <p className="text-2xl font-bold">{errors.deals ? "—" : format.number(stats.deals)}</p>
                   <p className="text-xs text-muted-foreground">
-                    {stats.deals === 1 ? "deal in pipeline" : "deals in pipeline"}
+                    {t("home.dealCount", { count: stats.deals })}
                   </p>
                 </div>
               </CardContent>
@@ -402,7 +355,7 @@ export default function HomePage() {
       )}
 
       {/* ── Quick Actions ────────────────────────────── */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <button
           onClick={() => router.push("/objects/people")}
           className="flex items-center gap-3 rounded-lg border border-border p-3 text-left hover:bg-muted/50 transition-colors"
@@ -411,8 +364,8 @@ export default function HomePage() {
             <UserPlus className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <div>
-            <p className="text-sm font-medium">Add a contact</p>
-            <p className="text-xs text-muted-foreground">Person or lead</p>
+            <p className="text-sm font-medium">{t("home.addContact")}</p>
+            <p className="text-xs text-muted-foreground">{t("home.contactDescription")}</p>
           </div>
         </button>
 
@@ -424,8 +377,8 @@ export default function HomePage() {
             <Building2 className="h-4 w-4 text-violet-600 dark:text-violet-400" />
           </div>
           <div>
-            <p className="text-sm font-medium">Add a company</p>
-            <p className="text-xs text-muted-foreground">Organization</p>
+            <p className="text-sm font-medium">{t("home.addCompany")}</p>
+            <p className="text-xs text-muted-foreground">{t("home.companyDescription")}</p>
           </div>
         </button>
 
@@ -437,8 +390,8 @@ export default function HomePage() {
             <Plus className="h-4 w-4 text-amber-600 dark:text-amber-400" />
           </div>
           <div>
-            <p className="text-sm font-medium">Track a deal</p>
-            <p className="text-xs text-muted-foreground">Sales opportunity</p>
+            <p className="text-sm font-medium">{t("home.onboarding.track-deal.title")}</p>
+            <p className="text-xs text-muted-foreground">{t("home.dealDescription")}</p>
           </div>
         </button>
 
@@ -450,7 +403,7 @@ export default function HomePage() {
             <Search className="h-4 w-4 text-muted-foreground" />
           </div>
           <div>
-            <p className="text-sm font-medium">Search everything</p>
+            <p className="text-sm font-medium">{t("home.search")}</p>
             <p className="text-xs text-muted-foreground">Ctrl+K</p>
           </div>
         </button>
@@ -463,46 +416,39 @@ export default function HomePage() {
           <div className="flex items-center justify-between px-4 py-3 border-b border-border">
             <div className="flex items-center gap-2">
               <CheckSquare className="h-4 w-4 text-blue-500" />
-              <h2 className="text-sm font-medium">My Tasks</h2>
+              <h2 className="text-sm font-medium">{t("home.myTasks")}</h2>
             </div>
             <Link
               href="/tasks"
               className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
             >
-              View all
+              {t("work.viewAll")}
               <ArrowRight className="h-3 w-3" />
             </Link>
           </div>
 
           <div className="divide-y divide-border/50">
+            {(errors.tasks || taskError) && <p role="alert" className="p-4 text-sm text-destructive">{t(`work.errors.${errors.tasks ?? taskError}`)}</p>}
             {loading && tasks.length === 0 && (
               <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
                 <CheckSquare className="h-8 w-8 mb-2 opacity-30" />
-                <p className="text-xs">Loading tasks...</p>
+                <p role="status" className="text-xs">{t("common.loading")}</p>
               </div>
             )}
-            {!loading && tasks.length === 0 && (
+            {!loading && !errors.tasks && tasks.length === 0 && (
               <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
                 <CheckSquare className="h-8 w-8 mb-2 opacity-30" />
-                <p className="text-xs">No tasks yet</p>
-                <p className="text-xs mt-1">
-                  Create one from any{" "}
-                  <Link href="/objects/people" className="text-primary hover:underline">
-                    contact
-                  </Link>
-                  {" "}or{" "}
-                  <Link href="/objects/deals" className="text-primary hover:underline">
-                    deal
-                  </Link>
-                  {" "}page
+                <p className="text-xs">{t("tasks.empty")}</p>
+                <p className="text-xs mt-1 text-center px-2">
+                  {t.rich("home.createTaskHint", {
+                    contact: (text) => <Link href="/objects/people" className="text-primary hover:underline">{text}</Link>,
+                    deal: (text) => <Link href="/objects/deals" className="text-primary hover:underline">{text}</Link>,
+                  })}
                 </p>
               </div>
             )}
             {tasks.map((task) => {
-              const isOverdue =
-                task.deadline &&
-                !task.isCompleted &&
-                new Date(task.deadline) < new Date();
+              const isOverdue = !task.isCompleted && (deadlineOffset(task.deadline, format.now) ?? 0) < 0;
 
               return (
                 <div
@@ -510,6 +456,8 @@ export default function HomePage() {
                   className="flex items-start gap-2 px-4 py-2.5 hover:bg-muted/40 transition-colors"
                 >
                   <button
+                    aria-label={t(task.isCompleted ? "tasks.reopen" : "tasks.complete")}
+                    disabled={updatingTask}
                     onClick={() => toggleTask(task.id, task.isCompleted)}
                     className="shrink-0 mt-0.5"
                   >
@@ -553,10 +501,7 @@ export default function HomePage() {
                       )}
                     >
                       <Calendar className="h-3 w-3" />
-                      {new Date(task.deadline).toLocaleDateString(undefined, {
-                        month: "short",
-                        day: "numeric",
-                      })}
+                      {format.deadline(task.deadline)}
                     </span>
                   )}
                 </div>
@@ -570,34 +515,33 @@ export default function HomePage() {
           <div className="flex items-center justify-between px-4 py-3 border-b border-border">
             <div className="flex items-center gap-2">
               <StickyNote className="h-4 w-4 text-amber-500" />
-              <h2 className="text-sm font-medium">Recent Notes</h2>
+              <h2 className="text-sm font-medium">{t("home.recentNotes")}</h2>
             </div>
             <Link
               href="/notes"
               className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
             >
-              View all
+              {t("work.viewAll")}
               <ArrowRight className="h-3 w-3" />
             </Link>
           </div>
 
           <div className="divide-y divide-border/50">
+            {errors.notes && <p role="alert" className="p-4 text-sm text-destructive">{t(`work.errors.${errors.notes}`)}</p>}
             {loading && notes.length === 0 && (
               <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
                 <StickyNote className="h-8 w-8 mb-2 opacity-30" />
-                <p className="text-xs">Loading notes...</p>
+                <p role="status" className="text-xs">{t("common.loading")}</p>
               </div>
             )}
-            {!loading && notes.length === 0 && (
+            {!loading && !errors.notes && notes.length === 0 && (
               <div className="flex flex-col items-center justify-center py-8 text-muted-foreground">
                 <StickyNote className="h-8 w-8 mb-2 opacity-30" />
-                <p className="text-xs">No notes yet</p>
-                <p className="text-xs mt-1">
-                  Open a{" "}
-                  <Link href="/objects/people" className="text-primary hover:underline">
-                    contact
-                  </Link>
-                  {" "}to write your first note
+                <p className="text-xs">{t("notes.empty")}</p>
+                <p className="text-xs mt-1 text-center px-2">
+                  {t.rich("home.createNoteHint", {
+                    contact: (text) => <Link href="/objects/people" className="text-primary hover:underline">{text}</Link>,
+                  })}
                 </p>
               </div>
             )}
@@ -608,7 +552,7 @@ export default function HomePage() {
                 className="block px-4 py-3 hover:bg-muted/40 transition-colors"
               >
                 <p className="text-sm font-medium truncate">
-                  {note.title || "Untitled"}
+                  {note.title || t("work.untitled")}
                 </p>
                 {note.content && typeof note.content === "string" && (
                   <p className="text-xs text-muted-foreground mt-0.5 truncate max-w-xs">
@@ -616,7 +560,7 @@ export default function HomePage() {
                   </p>
                 )}
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {note.recordDisplayName} · {relativeTime(note.updatedAt)}
+                  {note.recordDisplayName} · {format.relative(note.updatedAt)}
                 </p>
               </Link>
             ))}
@@ -625,31 +569,32 @@ export default function HomePage() {
       </div>
 
       {/* ── Recent Records ───────────────────────────── */}
-      {recentRecords.length > 0 && (
-        <div>
-          <h2 className="text-sm font-medium text-muted-foreground mb-3">Recent Records</h2>
-          <Card>
-            <div className="divide-y divide-border/50">
-              {recentRecords.map((rec) => (
-                <Link
-                  key={rec.recordId}
-                  href={`/objects/${rec.objectSlug}/${rec.recordId}`}
-                  className="flex items-center gap-3 px-4 py-3 hover:bg-muted/40 transition-colors"
-                >
-                  <div className="shrink-0 text-muted-foreground">
-                    {OBJECT_ICONS[rec.objectSlug] ?? <FileText className="h-4 w-4" />}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium truncate">{rec.displayName}</p>
-                    <p className="text-xs text-muted-foreground capitalize">{rec.objectName}</p>
-                  </div>
-                  <ArrowRight className="h-3.5 w-3.5 text-muted-foreground/50" />
-                </Link>
-              ))}
-            </div>
-          </Card>
-        </div>
-      )}
+      <div>
+        <h2 className="text-sm font-medium text-muted-foreground mb-3">{t("home.recentRecords")}</h2>
+        <Card>
+          {loading && !recentRecords.length && <p role="status" className="p-4 text-sm text-muted-foreground">{t("common.loading")}</p>}
+          {errors.records && <p role="alert" className="p-4 text-sm text-destructive">{t(`work.errors.${errors.records}`)}</p>}
+          {!loading && !errors.records && recentRecords.length === 0 && <p className="p-4 text-sm text-muted-foreground">{t("records.emptyTable")}</p>}
+          <div className="divide-y divide-border/50">
+            {recentRecords.map((rec) => (
+              <Link
+                key={rec.recordId}
+                href={`/objects/${rec.objectSlug}/${rec.recordId}`}
+                className="flex items-center gap-3 px-4 py-3 hover:bg-muted/40 transition-colors"
+              >
+                <div className="shrink-0 text-muted-foreground">
+                  {OBJECT_ICONS[rec.objectSlug] ?? <FileText className="h-4 w-4" />}
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium truncate">{rec.displayName}</p>
+                  <p className="text-xs text-muted-foreground truncate">{rec.objectName}</p>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 text-muted-foreground/50" />
+              </Link>
+            ))}
+          </div>
+        </Card>
+      </div>
 
       {/* ── AI Chat CTA ──────────────────────────────── */}
       {hasData && (
@@ -660,9 +605,9 @@ export default function HomePage() {
                 <Bot className="h-5 w-5 text-primary" />
               </div>
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium">Ask your CRM anything</p>
+                <p className="text-sm font-medium">{t("home.askCrm")}</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  &quot;Show me deals closing this month&quot; or &quot;How many contacts did I add this week?&quot;
+                  {t("home.askExamples")}
                 </p>
               </div>
               <ArrowRight className="h-4 w-4 text-muted-foreground/50 group-hover:text-primary transition-colors shrink-0" />

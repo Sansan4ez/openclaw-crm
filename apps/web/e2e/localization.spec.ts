@@ -133,6 +133,8 @@ test.describe("localized CRM workflow", () => {
     await expect(page.getByText("Выберите рабочее пространство", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: /Acme Studio/ }).click();
     await expect(page).toHaveURL(/\/home$/, { timeout: 20_000 });
+    await expect(page.getByRole("heading", { name: /^(Доброе утро|Добрый день|Добрый вечер), Alex$/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Мои задачи" })).toBeVisible();
     await page.getByRole("button", { name: "Поиск…", exact: true }).click();
     await page.getByPlaceholder("Поиск записей, списков и команд…").fill("СДЕЛКИ");
     await page.getByRole("option", { name: "Сделки", exact: true }).click();
@@ -204,6 +206,186 @@ test.describe("localized CRM workflow", () => {
     expect(hydrationErrors).toEqual([]);
   });
 });
+
+test.use({ timezoneId: "Asia/Tokyo" });
+
+for (const locale of ["en", "ru"] as const) {
+  test(`RFC-0003 phase 1: tasks, notes and notifications (${locale})`, async ({ page, context, baseURL }) => {
+    test.setTimeout(90_000);
+    const label = (en: string, ru: string) => locale === "en" ? en : ru;
+    const hydrationErrors: string[] = [];
+    page.on("pageerror", (error) => hydrationErrors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error" && /hydrat/i.test(message.text())) hydrationErrors.push(message.text());
+    });
+    await context.addCookies([
+      { name: "crm_locale", value: locale, url: baseURL! },
+      { name: "better-auth.session_token", value: "localization-fixture", url: baseURL! },
+      { name: "active-workspace-id", value: "workspace-1", url: baseURL! },
+    ]);
+    await page.setViewportSize({ width: 375, height: 812 });
+
+    const record = { recordId: "record-1", displayName: "АО Север & Co", objectName: "Custom contacts", objectSlug: "people" };
+    const now = new Date().toISOString();
+    const legacy = { id: "legacy", type: "legacy_event", title: "Original event <example>", body: "Сохранённый текст & details", url: null, isRead: false, createdAt: new Date(Date.now() - 300_000).toISOString() };
+    const second = { ...legacy, id: "second", title: "Second original event", body: null };
+    const notifications = [legacy, second];
+    const taskWrites: { content: string; deadline: string | null; recordIds: string[]; assigneeIds: string[] }[] = [];
+    const note = { id: "note-1", ...record, recordDisplayName: record.displayName, title: "", content: null as unknown, createdAt: now, updatedAt: now };
+    let noteExists = false;
+    let taskExists = false;
+    let rejectTask = true;
+    let rejectMark = true;
+    let failHomeNotes = true;
+    const byTotal = <T,>(items: T[]) => ({ pagination: { total: items.length } });
+
+    await page.route("**/api/**", (route) => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      const method = route.request().method();
+      const data = (value: unknown) => route.fulfill({ json: { data: value } });
+      const failure = (code: string, status: number) => route.fulfill({ status, json: { error: { code, message: "raw internal detail" } } });
+      if (path === "/api/auth/get-session") return route.fulfill({ json: session });
+      if (path === "/api/v1/workspaces") return data(workspaces);
+      if (path === "/api/v1/records/browse") return data([record]);
+      if (path === "/api/v1/workspace-members") return data([{ userId: session.user.id, userName: session.user.name }]);
+      if (path === "/api/v1/objects/people/records") return data({ records: [record], ...byTotal([record]) });
+      if (path === "/api/v1/tasks" && method === "GET") {
+        const tasks = taskExists ? [{ ...taskWrites.at(-1), deadline: `${taskWrites.at(-1)!.deadline}T00:00:00.000Z`, id: "task-1", isCompleted: false, linkedRecords: [], assignees: [] }] : [];
+        return data({ tasks, ...byTotal(tasks) });
+      }
+      if (path === "/api/v1/tasks" || path === "/api/v1/tasks/task-1") {
+        if (method === "DELETE") {
+          taskExists = false;
+          return data({ deleted: true });
+        }
+        if (rejectTask) {
+          rejectTask = false;
+          return failure("BAD_REQUEST", 400);
+        }
+        taskWrites.push(route.request().postDataJSON());
+        taskExists = true;
+        return data({ id: "task-1" });
+      }
+      if (path === "/api/v1/notes") {
+        if (url.searchParams.get("limit") === "5" && failHomeNotes) {
+          failHomeNotes = false;
+          return failure("UNKNOWN", 500);
+        }
+        const notes = noteExists ? [note] : [];
+        return data({ notes, ...byTotal(notes) });
+      }
+      if (path === "/api/v1/objects/people/records/record-1/notes") {
+        noteExists = true;
+        return data(note);
+      }
+      if (path === "/api/v1/notes/note-1") {
+        if (method === "PATCH") Object.assign(note, route.request().postDataJSON());
+        if (method === "DELETE") noteExists = false;
+        return data(note);
+      }
+      if (path === "/api/v1/notifications") return data({ notifications, unreadCount: notifications.filter((n) => !n.isRead).length });
+      if (path === "/api/v1/notifications/legacy") {
+        if (rejectMark) {
+          rejectMark = false;
+          return failure("UNKNOWN", 500);
+        }
+        legacy.isRead = true;
+        return data(legacy);
+      }
+      if (path === "/api/v1/notifications/mark-all-read") {
+        notifications.forEach((n) => { n.isRead = true; });
+        return data({});
+      }
+      return data([]);
+    });
+
+    await page.goto("/home");
+    await expect(page.getByRole("heading", { name: locale === "en" ? /^Good (morning|afternoon|evening), Alex$/ : /^(Доброе утро|Добрый день|Добрый вечер), Alex$/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: label("My Tasks", "Мои задачи") })).toBeVisible();
+    await expect(page.locator('p[role="alert"]')).toHaveText(label("Could not load notes.", "Не удалось загрузить заметки."));
+    await expect(page.getByText(record.displayName, { exact: true })).toBeVisible();
+    await expect(page.getByText(record.objectName, { exact: true })).toBeVisible();
+    expect(await page.locator("body").evaluate((body) => body.scrollWidth)).toBeLessThanOrEqual(375);
+
+    await page.goto("/tasks");
+    await expect(page.getByText(label("No tasks yet", "Задач пока нет"))).toBeVisible();
+    await page.getByRole("button", { name: label("New task", "Новая задача"), exact: true }).first().press("Enter");
+    const dialog = page.getByRole("dialog");
+    const taskContent = dialog.getByRole("textbox", { name: label("What needs to be done?", "Что нужно сделать?") });
+    await taskContent.fill("Связаться с Alice & Co");
+    await dialog.getByRole("button", { name: label("No date", "Без даты"), exact: true }).click();
+    await expect(dialog.getByRole("button", { name: label("Next month", "Следующий месяц") })).toBeVisible();
+    await dialog.getByRole("button", { name: label("Tomorrow", "Завтра"), exact: true }).click();
+    const save = dialog.getByRole("button", { name: label("Save", "Сохранить"), exact: true });
+    await save.click();
+    await expect(dialog.getByRole("alert")).toHaveText(label("Check the fields and try again.", "Проверьте поля и попробуйте ещё раз."));
+    await expect(dialog.getByText("raw internal detail")).toHaveCount(0);
+    await save.click();
+    await expect(dialog).not.toBeVisible();
+    const tomorrow = await page.evaluate(() => {
+      const day = new Date();
+      day.setDate(day.getDate() + 1);
+      return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+    });
+    expect(taskWrites[0]).toMatchObject({ content: "Связаться с Alice & Co", deadline: tomorrow });
+    const editTask = page.getByRole("button", { name: label("Edit task: Связаться с Alice & Co", "Редактировать задачу: Связаться с Alice & Co") });
+    await editTask.press("Enter");
+    await expect(dialog.getByRole("button", { name: label("Tomorrow", "Завтра"), exact: true })).toBeVisible();
+    await taskContent.fill("Связаться с Alice & Co завтра");
+    await save.click();
+    await expect(dialog).not.toBeVisible();
+    expect(taskWrites[1]).toMatchObject({ content: "Связаться с Alice & Co завтра", deadline: tomorrow });
+    await page.getByRole("button", { name: label("Edit task: Связаться с Alice & Co завтра", "Редактировать задачу: Связаться с Alice & Co завтра") }).press("Enter");
+    await dialog.getByRole("button", { name: label("Delete", "Удалить"), exact: true }).click();
+    await expect(page.getByText(label("No tasks yet", "Задач пока нет"))).toBeVisible();
+
+    await page.goto("/notes");
+    await expect(page.getByText(label("No notes yet", "Заметок пока нет"))).toBeVisible();
+    await page.getByRole("button", { name: label("New note", "Новая заметка") }).click();
+    await dialog.getByRole("button", { name: /АО Север & Co/ }).press("Enter");
+    const title = dialog.getByRole("textbox", { name: label("Untitled note", "Заметка без названия") });
+    await title.fill("Сводка / Alex");
+    await dialog.getByRole("textbox", { name: label("Note text", "Текст заметки") }).fill("Текст & details");
+    await expect(dialog.getByRole("button", { name: label("Bold", "Полужирный") })).toBeVisible();
+    await dialog.getByRole("button", { name: label("Close", "Закрыть"), exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(note.content).toMatchObject({ content: [{ content: [{ text: "Текст & details" }] }] });
+    await page.getByRole("button", { name: /Сводка \/ Alex/ }).press("Enter");
+    await expect(title).toHaveValue("Сводка / Alex");
+    await expect(dialog.getByRole("textbox", { name: label("Note text", "Текст заметки") })).toHaveText("Текст & details");
+    await title.fill("Сводка / Alex v2");
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+    expect(note.title).toBe("Сводка / Alex v2");
+    await page.getByRole("button", { name: /Сводка \/ Alex v2/ }).press("Enter");
+    await dialog.getByRole("button", { name: label("Note actions", "Действия с заметкой") }).click();
+    await dialog.getByRole("button", { name: label("Delete note", "Удалить заметку") }).click();
+    await expect(page.getByText(label("No notes yet", "Заметок пока нет"))).toBeVisible();
+
+    await page.goto("/notifications");
+    await expect(page.getByText(legacy.title, { exact: true })).toBeVisible();
+    await expect(page.getByText(legacy.body!, { exact: true })).toBeVisible();
+    await expect(page.locator("time").first()).toHaveText(label("5 minutes ago", "5 минут назад"));
+    const mark = page.getByRole("button", { name: label("Mark as read", "Отметить прочитанным"), exact: true }).first();
+    await mark.click();
+    await expect(page.locator('p[role="alert"]')).toHaveText(label("Could not mark the notification as read. Try again.", "Не удалось отметить уведомление прочитанным. Попробуйте ещё раз."));
+    expect(legacy.isRead).toBe(false);
+    await page.getByLabel(label("Interface language", "Язык интерфейса")).selectOption(locale === "en" ? "ru" : "en");
+    await expect(page.locator("html")).toHaveAttribute("lang", locale === "en" ? "ru" : "en");
+    await expect(page.locator("time").first()).toHaveText(label("5 минут назад", "5 minutes ago"));
+    await expect(page.getByText(legacy.title, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: label("Отметить прочитанным", "Mark as read"), exact: true }).first().press("Enter");
+    await expect(page.getByRole("button", { name: label("Отметить прочитанным", "Mark as read"), exact: true })).toHaveCount(1);
+    expect(legacy.isRead).toBe(true);
+    await page.getByRole("button", { name: label("Отметить все прочитанными", "Mark all read"), exact: true }).click();
+    await expect(page.getByRole("button", { name: label("Отметить прочитанным", "Mark as read"), exact: true })).toHaveCount(0);
+    notifications.length = 0;
+    await page.reload();
+    await expect(page.getByText(label("Нет уведомлений", "No notifications"), { exact: true })).toBeVisible();
+    expect(hydrationErrors).toEqual([]);
+  });
+}
 
 test("login errors use localized messages rather than provider details", async ({ page }) => {
   let code = "INVALID_EMAIL_OR_PASSWORD";

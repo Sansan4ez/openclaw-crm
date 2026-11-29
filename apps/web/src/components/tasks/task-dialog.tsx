@@ -1,6 +1,12 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
+import { useFormatter, useLocale, useTranslations } from "next-intl";
+import { enUS, ru } from "date-fns/locale";
+import { format as formatCalendarDate } from "date-fns";
+import { deadlineForApi } from "@/i18n/dashboard-formats";
+import { parseCalendarDate } from "@/i18n/record-formats";
+import { requireOk, uiErrorKey, type UiErrorKey } from "@/i18n/ui-request";
 import {
   Dialog,
   DialogContent,
@@ -23,12 +29,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
-  format,
   isToday,
   isTomorrow,
   addDays,
   startOfWeek,
-  endOfWeek,
   addWeeks,
 } from "date-fns";
 
@@ -92,6 +96,14 @@ export function TaskDialog({
   onSave,
   onDelete,
 }: TaskDialogProps) {
+  const t = useTranslations();
+  const format = useFormatter();
+  const locale = useLocale();
+  const calendarLocale = locale === "ru" ? ru : enUS;
+  const [error, setError] = useState<UiErrorKey<"createTask" | "saveTask" | "deleteTask"> | null>(null);
+  const [memberError, setMemberError] = useState<UiErrorKey<"loadMembers"> | null>(null);
+  const [searchError, setSearchError] = useState<UiErrorKey<"loadRecords"> | null>(null);
+  const [membersLoading, setMembersLoading] = useState(false);
   const [content, setContent] = useState("");
   const [deadline, setDeadline] = useState<Date | null>(null);
   const [assigneeIds, setAssigneeIds] = useState<string[]>([]);
@@ -161,6 +173,7 @@ export function TaskDialog({
             : []
         );
       }
+      setError(null);
       setDatePickerOpen(false);
       setAssigneePickerOpen(false);
       setRecordPickerOpen(false);
@@ -183,7 +196,10 @@ export function TaskDialog({
   // Fetch workspace members
   useEffect(() => {
     if (open && members.length === 0) {
+      setMemberError(null);
+      setMembersLoading(true);
       fetch("/api/v1/workspace-members")
+        .then(requireOk)
         .then((r) => r.json())
         .then((data) => {
           if (data.data) {
@@ -197,15 +213,17 @@ export function TaskDialog({
             );
           }
         })
-        .catch(() => {});
+        .catch((error) => setMemberError(uiErrorKey(error, "loadMembers")))
+        .finally(() => setMembersLoading(false));
     }
   }, [open, members.length]);
 
   // Load browse results (no query)
   const loadBrowseResults = useCallback(async () => {
     setSearchLoading(true);
+    setSearchError(null);
     try {
-      const res = await fetch("/api/v1/records/browse?limit=30");
+      const res = await requireOk(await fetch("/api/v1/records/browse?limit=30"));
       if (res.ok) {
         const data = await res.json();
         setSearchResults(
@@ -220,8 +238,9 @@ export function TaskDialog({
           )
         );
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      setSearchResults([]);
+      setSearchError(uiErrorKey(error, "loadRecords"));
     } finally {
       setSearchLoading(false);
     }
@@ -235,11 +254,10 @@ export function TaskDialog({
       return;
     }
     setSearchLoading(true);
+    setSearchError(null);
     searchTimerRef.current = setTimeout(async () => {
       try {
-        const res = await fetch(
-          `/api/v1/search?q=${encodeURIComponent(query)}&limit=10`
-        );
+        const res = await requireOk(await fetch(`/api/v1/search?q=${encodeURIComponent(query)}&limit=10`));
         if (res.ok) {
           const data = await res.json();
           setSearchResults(
@@ -262,8 +280,9 @@ export function TaskDialog({
               )
           );
         }
-      } catch {
-        // ignore
+      } catch (error) {
+        setSearchResults([]);
+        setSearchError(uiErrorKey(error, "loadRecords"));
       } finally {
         setSearchLoading(false);
       }
@@ -271,12 +290,13 @@ export function TaskDialog({
   }, [loadBrowseResults]);
 
   async function handleSave() {
-    if (!content.trim()) return;
+    if (!content.trim() || saving) return;
+    setError(null);
     setSaving(true);
     try {
       await onSave({
         content: content.trim(),
-        deadline: deadline ? deadline.toISOString().split("T")[0] : null,
+        deadline: deadlineForApi(deadline),
         recordIds: linkedRecords.map((r) => r.id),
         assigneeIds,
       });
@@ -298,6 +318,22 @@ export function TaskDialog({
       } else {
         onOpenChange(false);
       }
+    } catch (error) {
+      setError(uiErrorKey(error, mode === "create" ? "createTask" : "saveTask"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    if (!onDelete || saving) return;
+    setError(null);
+    setSaving(true);
+    try {
+      await onDelete();
+      onOpenChange(false);
+    } catch (error) {
+      setError(uiErrorKey(error, "deleteTask"));
     } finally {
       setSaving(false);
     }
@@ -331,10 +367,10 @@ export function TaskDialog({
   }
 
   function getDeadlineLabel(): string {
-    if (!deadline) return "No date";
-    if (isToday(deadline)) return "Today";
-    if (isTomorrow(deadline)) return "Tomorrow";
-    return format(deadline, "MMM d");
+    if (!deadline) return t("work.noDate");
+    if (isToday(deadline)) return t("work.today");
+    if (isTomorrow(deadline)) return t("work.tomorrow");
+    return format.dateTime(parseCalendarDate(deadlineForApi(deadline))!, { month: "short", day: "numeric", timeZone: "UTC" });
   }
 
   function addRecord(record: SearchResult) {
@@ -376,17 +412,16 @@ export function TaskDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="sm:max-w-md"
+        closeLabel={t("common.close")}
+        className="w-[calc(100%-2rem)] sm:max-w-md"
         onKeyDown={handleKeyDown}
       >
         <DialogHeader>
           <DialogTitle>
-            {mode === "create" ? "Create task" : "Edit task"}
+            {t(mode === "create" ? "tasks.createTitle" : "tasks.editTitle")}
           </DialogTitle>
           <DialogDescription className="sr-only">
-            {mode === "create"
-              ? "Fill in the details to create a new task"
-              : "Edit the task details"}
+            {t(mode === "create" ? "tasks.createDescription" : "tasks.editDescription")}
           </DialogDescription>
         </DialogHeader>
 
@@ -396,7 +431,8 @@ export function TaskDialog({
             ref={contentRef}
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="What needs to be done?"
+            aria-label={t("tasks.content")}
+            placeholder={t("tasks.content")}
             className="text-sm"
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
@@ -431,6 +467,20 @@ export function TaskDialog({
                 <div className="absolute top-full left-0 z-50 mt-1 rounded-lg border border-border bg-popover shadow-lg">
                   <Calendar
                     mode="single"
+                    locale={calendarLocale}
+                    weekStartsOn={1}
+                    labels={{
+                      labelNext: () => t("tasks.calendar.next"),
+                      labelPrevious: () => t("tasks.calendar.previous"),
+                      labelNav: () => t("tasks.calendar.nav"),
+                      labelWeekday: (day) => formatCalendarDate(day, "EEEE", { locale: calendarLocale }),
+                      labelGrid: (month) => formatCalendarDate(month, "LLLL yyyy", { locale: calendarLocale }),
+                      labelDayButton: (day, modifiers) => {
+                        let date = format.dateTime(parseCalendarDate(deadlineForApi(day))!, { dateStyle: "full", timeZone: "UTC" });
+                        if (modifiers.today) date = t("tasks.calendar.today", { date });
+                        return modifiers.selected ? t("tasks.calendar.selected", { date }) : date;
+                      },
+                    }}
                     selected={deadline || undefined}
                     onSelect={(date) => {
                       setDeadline(date || null);
@@ -445,7 +495,7 @@ export function TaskDialog({
                       className="text-xs h-7"
                       onClick={() => setQuickDate("today")}
                     >
-                      Today
+                      {t("work.today")}
                     </Button>
                     <Button
                       variant="ghost"
@@ -453,7 +503,7 @@ export function TaskDialog({
                       className="text-xs h-7"
                       onClick={() => setQuickDate("tomorrow")}
                     >
-                      Tomorrow
+                      {t("work.tomorrow")}
                     </Button>
                     <Button
                       variant="ghost"
@@ -461,7 +511,7 @@ export function TaskDialog({
                       className="text-xs h-7"
                       onClick={() => setQuickDate("next_week")}
                     >
-                      Next week
+                      {t("work.nextWeek")}
                     </Button>
                     <Button
                       variant="ghost"
@@ -469,7 +519,7 @@ export function TaskDialog({
                       className="text-xs h-7"
                       onClick={() => setQuickDate("none")}
                     >
-                      No date
+                      {t("work.noDate")}
                     </Button>
                   </div>
                 </div>
@@ -496,9 +546,9 @@ export function TaskDialog({
                 {assignedMembers.length > 0
                   ? assignedMembers.length === 1 &&
                     assignedMembers[0].userId === currentUserId
-                    ? "Assigned to You"
-                    : `${assignedMembers.length} assignee${assignedMembers.length > 1 ? "s" : ""}`
-                  : "Assign"}
+                    ? t("tasks.assignedToYou")
+                    : t("tasks.assigneeCount", { count: assignedMembers.length })
+                  : t("tasks.assign")}
               </Button>
               {assigneePickerOpen && (
                 <div className="absolute top-full left-0 z-50 mt-1 w-56 rounded-lg border border-border bg-popover shadow-lg">
@@ -508,30 +558,29 @@ export function TaskDialog({
                       <Input
                         value={memberSearch}
                         onChange={(e) => setMemberSearch(e.target.value)}
-                        placeholder="Find a user..."
+                        aria-label={t("tasks.findUser")}
+                        placeholder={t("tasks.findUser")}
                         className="h-8 pl-8 text-xs"
                         autoFocus
                       />
                     </div>
                   </div>
                   <div className="max-h-40 overflow-auto px-1 pb-2">
-                    {filteredMembers.length === 0 && (
-                      <p className="px-2 py-3 text-center text-xs text-muted-foreground">
-                        No users
-                      </p>
-                    )}
+                    {memberError ? <p role="alert" className="p-2 text-xs text-destructive">{t(`work.errors.${memberError}`)}</p>
+                      : membersLoading ? <p role="status" className="p-2 text-xs">{t("common.loading")}</p>
+                      : filteredMembers.length === 0 && <p className="p-2 text-xs text-muted-foreground">{t("tasks.noUsers")}</p>}
                     {filteredMembers.map((m) => (
                       <button
                         key={m.userId}
+                        aria-pressed={assigneeIds.includes(m.userId)}
                         onClick={() => toggleAssignee(m.userId)}
                         className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted/50"
                       >
                         <div className="h-5 w-5 rounded-full bg-primary/20 flex items-center justify-center text-[10px] font-medium text-primary shrink-0">
-                          {(m.name || m.email)[0].toUpperCase()}
+                          {(m.name || m.email).charAt(0).toUpperCase()}
                         </div>
                         <span className="flex-1 truncate text-left text-xs">
-                          {m.name || m.email}
-                          {m.userId === currentUserId && " (You)"}
+                          {m.userId === currentUserId ? t("tasks.you", { name: m.name || m.email }) : m.name || m.email}
                         </span>
                         {assigneeIds.includes(m.userId) && (
                           <Check className="h-3.5 w-3.5 text-primary shrink-0" />
@@ -558,16 +607,19 @@ export function TaskDialog({
                   setRecordPickerOpen(opening);
                   setDatePickerOpen(false);
                   setAssigneePickerOpen(false);
-                  if (opening) loadBrowseResults();
+                  if (opening) {
+                    setRecordSearch("");
+                    loadBrowseResults();
+                  }
                 }}
               >
                 <Link2 className="h-3.5 w-3.5" />
                 {linkedRecords.length > 0
-                  ? `${linkedRecords.length} linked record${linkedRecords.length > 1 ? "s" : ""}`
-                  : "Add record"}
+                  ? t("tasks.linkedCount", { count: linkedRecords.length })
+                  : t("tasks.addRecord")}
               </Button>
               {recordPickerOpen && (
-                <div className="absolute top-full left-0 z-50 mt-1 w-64 rounded-lg border border-border bg-popover shadow-lg">
+                <div className="absolute top-full right-0 z-50 mt-1 w-56 rounded-lg border border-border bg-popover shadow-lg">
                   {/* Show linked records with remove button */}
                   {linkedRecords.length > 0 && (
                     <div className="border-b border-border p-2 flex flex-wrap gap-1.5">
@@ -597,6 +649,8 @@ export function TaskDialog({
                               {r.displayName}
                             </span>
                             <button
+                              aria-label={t("tasks.removeRecord", { name: r.displayName })}
+                              title={t("tasks.removeRecord", { name: r.displayName })}
                               onClick={() => removeRecord(r.id)}
                               className="shrink-0 text-muted-foreground hover:text-destructive"
                             >
@@ -616,23 +670,17 @@ export function TaskDialog({
                           setRecordSearch(e.target.value);
                           searchRecords(e.target.value);
                         }}
-                        placeholder="Search records..."
+                        aria-label={t("records.searchRecords")}
+                        placeholder={t("records.searchRecords")}
                         className="h-8 pl-8 text-xs"
                         autoFocus
                       />
                     </div>
                   </div>
                   <div className="max-h-48 overflow-auto px-1 pb-2">
-                    {searchLoading && searchResults.length === 0 && (
-                      <p className="px-2 py-3 text-center text-xs text-muted-foreground">
-                        Searching...
-                      </p>
-                    )}
-                    {!searchLoading && recordSearch && searchResults.length === 0 && (
-                      <p className="px-2 py-3 text-center text-xs text-muted-foreground">
-                        No results
-                      </p>
-                    )}
+                    {searchError ? <p role="alert" className="p-2 text-xs text-destructive">{t(`work.errors.${searchError}`)}</p>
+                      : searchLoading ? <p role="status" className="p-2 text-xs text-muted-foreground">{t("palette.searching")}</p>
+                      : searchResults.every((r) => linkedRecords.some((linked) => linked.id === r.id)) && <p className="p-2 text-xs text-muted-foreground">{t("records.notFound")}</p>}
                     {searchResults
                       .filter(
                         (r) => !linkedRecords.find((lr) => lr.id === r.id)
@@ -678,7 +726,8 @@ export function TaskDialog({
           </div>
         </div>
 
-        <DialogFooter className="flex-row items-center gap-2 sm:justify-between">
+        {error && <p role="alert" className="text-sm text-destructive">{t(`work.errors.${error}`)}</p>}
+        <DialogFooter className="flex-row flex-wrap items-center gap-2 sm:justify-between">
           <div className="flex items-center gap-2">
             {mode === "create" && (
               <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
@@ -688,7 +737,7 @@ export function TaskDialog({
                   onChange={(e) => setCreateMore(e.target.checked)}
                   className="rounded border-border"
                 />
-                Create more
+                {t("tasks.createMore")}
               </label>
             )}
             {mode === "edit" && onDelete && (
@@ -696,12 +745,10 @@ export function TaskDialog({
                 variant="ghost"
                 size="sm"
                 className="text-xs text-destructive hover:text-destructive"
-                onClick={async () => {
-                  await onDelete();
-                  onOpenChange(false);
-                }}
+                disabled={saving}
+                onClick={handleDelete}
               >
-                Delete
+                {t("work.delete")}
               </Button>
             )}
           </div>
@@ -711,15 +758,15 @@ export function TaskDialog({
               size="sm"
               onClick={() => onOpenChange(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               size="sm"
               onClick={handleSave}
               disabled={!content.trim() || saving}
             >
-              {saving ? "Saving..." : "Save"}
-              <span className="ml-1.5 text-[10px] text-primary-foreground/60">
+              {t(saving ? "work.saving" : "work.save")}
+              <span aria-hidden="true" className="ml-1.5 hidden text-[10px] text-primary-foreground/60 sm:inline">
                 Ctrl+Enter
               </span>
             </Button>

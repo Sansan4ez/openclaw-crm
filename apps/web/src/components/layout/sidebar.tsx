@@ -140,7 +140,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <div className="flex h-14 items-center px-2.5">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button aria-label={t("switchWorkspace")} className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left hover:bg-sidebar-accent transition-colors">
+            <button id="workspace-switcher-trigger" aria-label={t("switchWorkspace")} className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left hover:bg-sidebar-accent transition-colors">
               <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-foreground/10 text-xs font-semibold text-foreground shrink-0">
                 {activeWorkspace?.name?.charAt(0)?.toUpperCase() || "O"}
               </div>
@@ -154,7 +154,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
               )}
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-52">
+          <DropdownMenuContent aria-labelledby="workspace-switcher-trigger" align="start" className="w-52">
             {workspaces.map((ws) => (
               <DropdownMenuItem
                 key={ws.id}

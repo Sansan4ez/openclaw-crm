@@ -12,6 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Search, Building2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useTranslations } from "next-intl";
+import { requireOk, uiErrorKey, type UiErrorKey } from "@/i18n/ui-request";
 
 interface RecordOption {
   recordId: string;
@@ -43,6 +45,8 @@ export function ChooseRecordDialog({
   onOpenChange,
   onSelect,
 }: ChooseRecordDialogProps) {
+  const t = useTranslations();
+  const [error, setError] = useState<UiErrorKey<"loadRecords"> | null>(null);
   const [query, setQuery] = useState("");
   const [records, setRecords] = useState<RecordOption[]>([]);
   const [loading, setLoading] = useState(false);
@@ -62,14 +66,16 @@ export function ChooseRecordDialog({
 
   async function loadBrowse() {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch("/api/v1/records/browse?limit=30");
+      const res = await requireOk(await fetch("/api/v1/records/browse?limit=30"));
       if (res.ok) {
         const data = await res.json();
         setRecords(data.data || []);
       }
-    } catch {
-      // ignore
+    } catch (error) {
+      setRecords([]);
+      setError(uiErrorKey(error, "loadRecords"));
     } finally {
       setLoading(false);
     }
@@ -82,11 +88,10 @@ export function ChooseRecordDialog({
       return;
     }
     setLoading(true);
+    setError(null);
     timerRef.current = setTimeout(async () => {
       try {
-        const res = await fetch(
-          `/api/v1/search?q=${encodeURIComponent(q)}&limit=20`
-        );
+        const res = await requireOk(await fetch(`/api/v1/search?q=${encodeURIComponent(q)}&limit=20`));
         if (res.ok) {
           const data = await res.json();
           setRecords(
@@ -111,8 +116,9 @@ export function ChooseRecordDialog({
               )
           );
         }
-      } catch {
-        // ignore
+      } catch (error) {
+        setRecords([]);
+        setError(uiErrorKey(error, "loadRecords"));
       } finally {
         setLoading(false);
       }
@@ -122,7 +128,7 @@ export function ChooseRecordDialog({
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelectedIndex((prev) => Math.min(prev + 1, records.length - 1));
+      setSelectedIndex((prev) => Math.max(0, Math.min(prev + 1, records.length - 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIndex((prev) => Math.max(prev - 1, 0));
@@ -135,11 +141,11 @@ export function ChooseRecordDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg p-0 gap-0">
+      <DialogContent closeLabel={t("common.close")} className="w-[calc(100%-2rem)] sm:max-w-lg p-0 gap-0">
         <DialogHeader className="px-4 pt-4 pb-0">
-          <DialogTitle>Choose record</DialogTitle>
+          <DialogTitle>{t("notes.chooseRecord")}</DialogTitle>
           <DialogDescription className="sr-only">
-            Select a record to link this note to
+            {t("notes.chooseDescription")}
           </DialogDescription>
         </DialogHeader>
 
@@ -156,7 +162,8 @@ export function ChooseRecordDialog({
                 searchRecords(e.target.value);
               }}
               onKeyDown={handleKeyDown}
-              placeholder="Search records..."
+              aria-label={t("records.searchRecords")}
+              placeholder={t("records.searchRecords")}
               className="pl-9"
             />
           </div>
@@ -164,22 +171,23 @@ export function ChooseRecordDialog({
 
         {/* Records list */}
         <div className="max-h-[400px] overflow-auto">
+          {error && <p role="alert" className="py-8 text-center text-sm text-destructive">{t(`work.errors.${error}`)}</p>}
           {loading && records.length === 0 && (
-            <p className="text-sm text-muted-foreground text-center py-8">
-              Loading...
+            <p role="status" className="text-sm text-muted-foreground text-center py-8">
+              {t("common.loading")}
             </p>
           )}
 
-          {!loading && records.length === 0 && (
+          {!loading && !error && records.length === 0 && (
             <p className="text-sm text-muted-foreground text-center py-8">
-              No records found
+              {t("records.notFound")}
             </p>
           )}
 
           {records.length > 0 && (
             <div className="px-2 py-2">
               <p className="px-2 pb-2 text-xs font-medium text-muted-foreground">
-                Records
+                {t("notes.records")}
               </p>
               {records.map((rec, idx) => (
                 <button
@@ -234,10 +242,10 @@ export function ChooseRecordDialog({
         <div className="flex items-center justify-between border-t border-border px-4 py-2">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <span>↑ ↓</span>
-            <span>Navigate</span>
+            <span>{t("notes.navigate")}</span>
           </div>
           <div className="flex items-center gap-1 rounded bg-primary/20 px-2 py-1 text-xs text-primary">
-            Select record ↵
+            {t("notes.selectRecord")}
           </div>
         </div>
       </DialogContent>
