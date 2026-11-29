@@ -182,6 +182,7 @@ export async function globalSearch(
       id: list.id,
       title: list.name,
       subtitle: `${list.objectName} list`,
+      objectName: list.objectName,
       url: `/lists/${list.id}`,
     });
   }

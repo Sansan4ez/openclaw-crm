@@ -3,6 +3,9 @@
 import { useState, useEffect, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
+import { useFormatter, useTranslations } from "next-intl";
+import { useDashboardFormats } from "@/i18n/dashboard-formats";
+import { requireOk, uiErrorKey, type UiErrorKey } from "@/i18n/ui-request";
 import { RecordDetail } from "@/components/records/record-detail";
 import { RelatedRecords } from "@/components/records/related-records";
 import { ActivityTimeline } from "@/components/records/activity-timeline";
@@ -19,6 +22,10 @@ import {
   Box,
 } from "lucide-react";
 import { extractPersonalName } from "@/lib/display-name";
+
+const metadataDate = { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } as const;
+
+type RecordActionError = UiErrorKey<"loadRecord" | "deleteRecord"> | "update";
 
 interface ObjectData {
   id: string;
@@ -45,9 +52,16 @@ const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
 };
 
 export default function RecordDetailPage() {
-  const params = useParams<{ slug: string; recordId: string }>();
+  const { slug, recordId } = useParams<{ slug: string; recordId: string }>();
+  return <RecordCard key={`${slug}/${recordId}`} slug={slug} recordId={recordId} />;
+}
+
+function RecordCard({ slug, recordId }: { slug: string; recordId: string }) {
+  const t = useTranslations();
+  const format = useFormatter();
+  const { date } = useDashboardFormats();
   const router = useRouter();
-  const { slug, recordId } = params;
+  const endpoint = `/api/v1/objects/${slug}/records/${recordId}`;
 
   const [object, setObject] = useState<ObjectData | null>(null);
   const [record, setRecord] = useState<RecordData | null>(null);
@@ -58,88 +72,110 @@ export default function RecordDetailPage() {
   const [activities, setActivities] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
-
-  const fetchData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [objRes, recRes] = await Promise.all([
-        fetch(`/api/v1/objects/${slug}`),
-        fetch(`/api/v1/objects/${slug}/records/${recordId}`),
-      ]);
-
-      if (objRes.ok) setObject(await objRes.json().then((r) => r.data));
-      if (recRes.ok) setRecord(await recRes.json().then((r) => r.data));
-
-      // Load related and activity in parallel
-      const [relRes, actRes] = await Promise.all([
-        fetch(`/api/v1/objects/${slug}/records/${recordId}/related`),
-        fetch(`/api/v1/objects/${slug}/records/${recordId}/activity`),
-      ]);
-
-      if (relRes.ok) setRelated(await relRes.json().then((r) => r.data));
-      if (actRes.ok) setActivities(await actRes.json().then((r) => r.data));
-    } finally {
-      setLoading(false);
-    }
-  }, [slug, recordId]);
+  const [error, setError] = useState<RecordActionError | null>(null);
+  const [relatedError, setRelatedError] = useState(false);
+  const [relatedLoading, setRelatedLoading] = useState(true);
+  const [activityError, setActivityError] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(true);
+  const [tab, setTab] = useState("attributes");
 
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = async () => {
+      try {
+        const [objRes, recRes] = await Promise.all([
+          fetch(`/api/v1/objects/${slug}`, { signal }).then(requireOk),
+          fetch(endpoint, { signal }).then(requireOk),
+        ]);
+        const [obj, rec] = await Promise.all([objRes.json(), recRes.json()]);
+        if (!signal.aborted) {
+          setObject(obj.data);
+          setRecord(rec.data);
+        }
+      } catch (error) {
+        if (!signal.aborted) setError(uiErrorKey(error, "loadRecord"));
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    };
+    void load();
+    fetch(`${endpoint}/related`, { signal }).then(requireOk).then((res) => res.json())
+      .then(({ data }) => { if (!signal.aborted) setRelated(data); })
+      .catch(() => { if (!signal.aborted) setRelatedError(true); })
+      .finally(() => { if (!signal.aborted) setRelatedLoading(false); });
+    return () => controller.abort();
+  }, [slug, endpoint]);
+
+  // Refresh the timeline when revisiting it after editing tasks or notes.
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    if (tab !== "attributes" && tab !== "activity") return;
+    setActivityError(false);
+    setActivityLoading(true);
+    fetch(`${endpoint}/activity`, { signal }).then(requireOk).then((res) => res.json())
+      .then(({ data }) => { if (!signal.aborted) setActivities(data); })
+      .catch(() => { if (!signal.aborted) setActivityError(true); })
+      .finally(() => { if (!signal.aborted) setActivityLoading(false); });
+    return () => controller.abort();
+  }, [endpoint, tab]);
 
   const handleUpdate = useCallback(
     async (attrSlug: string, value: unknown) => {
-      setRecord((prev) =>
-        prev ? { ...prev, values: { ...prev.values, [attrSlug]: value } } : prev
-      );
-
-      await fetch(`/api/v1/objects/${slug}/records/${recordId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ values: { [attrSlug]: value } }),
-      });
+      setError(null);
+      try {
+        await requireOk(await fetch(endpoint, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ values: { [attrSlug]: value } }),
+        }));
+        setRecord((prev) => prev ? { ...prev, values: { ...prev.values, [attrSlug]: value } } : prev);
+      } catch (error) {
+        setError(uiErrorKey(error, "update"));
+      }
     },
-    [slug, recordId]
+    [endpoint]
   );
 
   const handleDelete = useCallback(async () => {
-    if (!confirm("Are you sure you want to delete this record?")) return;
+    if (!confirm(t("recordDetail.deleteConfirm"))) return;
     setDeleting(true);
+    setError(null);
     try {
-      const res = await fetch(`/api/v1/objects/${slug}/records/${recordId}`, {
-        method: "DELETE",
-      });
-      if (res.ok) {
-        router.push(`/objects/${slug}`);
-      }
+      await requireOk(await fetch(endpoint, { method: "DELETE" }));
+      router.push(`/objects/${slug}`);
+    } catch (error) {
+      setError(uiErrorKey(error, "deleteRecord"));
     } finally {
       setDeleting(false);
     }
-  }, [slug, recordId, router]);
+  }, [slug, endpoint, router, t]);
 
   if (loading && !record) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground">
-        Loading...
+        {t("common.loading")}
       </div>
     );
   }
 
   if (!object || !record) {
     return (
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        Record not found
+      <div role="alert" className="flex h-full items-center justify-center text-muted-foreground">
+        {!error || error === "notFound" || error === "update" ? t("recordDetail.notFound") : t(`work.errors.${error}`)}
       </div>
     );
   }
 
   const nameAttr = object.attributes.find((a: any) => a.slug === "name");
-  let displayName = "Unnamed";
+  const unnamed = t("records.unnamed");
+  let displayName = unnamed;
   if (nameAttr) {
     const val = record.values.name;
     if (nameAttr.type === "personal_name" && val) {
-      displayName = extractPersonalName(val) || "Unnamed";
-    } else if (typeof val === "string") {
+      displayName = extractPersonalName(val) || unnamed;
+    } else if (typeof val === "string" && val) {
       displayName = val;
     }
   }
@@ -153,11 +189,11 @@ export default function RecordDetailPage() {
         {/* Header */}
         <div className="border-b border-border px-6 py-4">
           <div className="flex items-center gap-3 mb-3">
-            <Link href={`/objects/${slug}`}>
-              <Button variant="ghost" size="icon" className="h-7 w-7">
+            <Button asChild variant="ghost" size="icon" className="h-7 w-7">
+              <Link href={`/objects/${slug}`} aria-label={t("recordDetail.back")}>
                 <ArrowLeft className="h-4 w-4" />
-              </Button>
-            </Link>
+              </Link>
+            </Button>
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
               <ObjIcon className="h-4 w-4" />
               <Link href={`/objects/${slug}`} className="hover:text-foreground">
@@ -176,31 +212,32 @@ export default function RecordDetailPage() {
               className="text-muted-foreground hover:text-destructive"
             >
               <Trash2 className="mr-1 h-4 w-4" />
-              {deleting ? "Deleting..." : "Delete"}
+              {deleting ? t("recordDetail.deleting") : t("work.delete")}
             </Button>
           </div>
         </div>
 
         {/* Tabs */}
         <div className="px-6 py-4">
-          <Tabs defaultValue="attributes">
-            <TabsList>
-              <TabsTrigger value="attributes">Attributes</TabsTrigger>
-              <TabsTrigger value="notes">Notes</TabsTrigger>
-              <TabsTrigger value="tasks">Tasks</TabsTrigger>
+          {error && <p role="alert" className="mb-2 text-sm text-destructive">{error === "update" ? t("records.updateFailed") : t(`work.errors.${error}`)}</p>}
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList className="h-auto max-w-full flex-wrap">
+              <TabsTrigger value="attributes">{t("recordDetail.attributes")}</TabsTrigger>
+              <TabsTrigger value="notes">{t("nav.notes")}</TabsTrigger>
+              <TabsTrigger value="tasks">{t("nav.tasks")}</TabsTrigger>
               <TabsTrigger value="activity">
-                Activity
+                {t("recordDetail.activity")}
                 {activities.length > 0 && (
                   <span className="ml-1.5 text-xs text-muted-foreground">
-                    {activities.length}
+                    {format.number(activities.length)}
                   </span>
                 )}
               </TabsTrigger>
               <TabsTrigger value="related">
-                Related
+                {t("recordDetail.related")}
                 {(related.related.length + related.forward.length) > 0 && (
                   <span className="ml-1.5 text-xs text-muted-foreground">
-                    {related.related.length + related.forward.length}
+                    {format.number(related.related.length + related.forward.length)}
                   </span>
                 )}
               </TabsTrigger>
@@ -219,18 +256,18 @@ export default function RecordDetailPage() {
             </TabsContent>
 
             <TabsContent value="tasks">
-              <RecordTasks objectSlug={slug} recordId={recordId} />
+              <RecordTasks objectSlug={slug} recordId={recordId} recordDisplayName={displayName} />
             </TabsContent>
 
             <TabsContent value="activity">
-              <ActivityTimeline activities={activities} />
+              {activityError ? <p role="alert">{t("recordDetail.loadActivity")}</p> :
+                activityLoading ? <p role="status">{t("common.loading")}</p> : <ActivityTimeline activities={activities} />}
             </TabsContent>
 
             <TabsContent value="related">
-              <RelatedRecords
-                related={related.related}
-                forward={related.forward}
-              />
+              {relatedError ? <p role="alert">{t("recordDetail.loadRelated")}</p> :
+                relatedLoading ? <p role="status">{t("common.loading")}</p> :
+                  <RelatedRecords related={related.related} forward={related.forward} />}
             </TabsContent>
           </Tabs>
         </div>
@@ -240,32 +277,14 @@ export default function RecordDetailPage() {
       <div className="hidden w-64 shrink-0 border-l border-border lg:block">
         <div className="p-4 space-y-4">
           <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            Record Info
+            {t("recordDetail.info")}
           </h3>
-          <div className="space-y-3">
-            <MetaItem label="Record ID" value={record.id.slice(0, 8) + "..."} />
-            <MetaItem label="Object" value={object.singularName} />
-            <MetaItem
-              label="Created"
-              value={new Date(record.createdAt).toLocaleDateString(undefined, {
-                year: "numeric",
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            />
-            <MetaItem
-              label="Updated"
-              value={new Date(record.updatedAt).toLocaleDateString(undefined, {
-                year: "numeric",
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            />
-          </div>
+          <dl className="space-y-3">
+            <MetaItem label={t("recordDetail.id")} value={record.id.slice(0, 8) + "…"} />
+            <MetaItem label={t("recordDetail.object")} value={object.singularName} />
+            <MetaItem label={t("recordDetail.created")} value={date(record.createdAt, metadataDate)} />
+            <MetaItem label={t("recordDetail.updated")} value={date(record.updatedAt, metadataDate)} />
+          </dl>
         </div>
       </div>
     </div>

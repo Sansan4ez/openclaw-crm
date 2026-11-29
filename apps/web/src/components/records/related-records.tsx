@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useTranslations } from "next-intl";
 import { Users, Building2, Handshake, Box, ArrowUpRight } from "lucide-react";
 
 interface RelatedRecord {
@@ -24,10 +25,11 @@ const iconMap: Record<string, React.ComponentType<{ className?: string }>> = {
 };
 
 export function RelatedRecords({ related, forward }: RelatedRecordsProps) {
+  const t = useTranslations("recordDetail");
   if (related.length === 0 && forward.length === 0) {
     return (
       <div className="px-3 py-4 text-sm text-muted-foreground">
-        No related records.
+        {t("emptyRelated")}
       </div>
     );
   }
@@ -38,7 +40,7 @@ export function RelatedRecords({ related, forward }: RelatedRecordsProps) {
       {forward.length > 0 && (
         <div>
           <h4 className="px-3 pb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            References
+            {t("references")}
           </h4>
           <div className="space-y-0.5">
             {forward.map((ref) => (
@@ -52,7 +54,7 @@ export function RelatedRecords({ related, forward }: RelatedRecordsProps) {
       {related.length > 0 && (
         <div>
           <h4 className="px-3 pb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            Referenced By
+            {t("referencedBy")}
           </h4>
           <div className="space-y-0.5">
             {related.map((ref) => (

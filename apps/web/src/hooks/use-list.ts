@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { requireOk, uiErrorKey, type UiErrorKey } from "@/i18n/ui-request";
 
 interface ListAttribute {
   id: string;
@@ -38,25 +39,22 @@ export function useList(listId: string) {
   const [entries, setEntries] = useState<ListEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<UiErrorKey<"loadList"> | null>(null);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [listRes, entriesRes] = await Promise.all([
-        fetch(`/api/v1/lists/${listId}`),
-        fetch(`/api/v1/lists/${listId}/entries?limit=200`),
+        fetch(`/api/v1/lists/${listId}`).then(requireOk),
+        fetch(`/api/v1/lists/${listId}/entries?limit=200`).then(requireOk),
       ]);
-
-      if (listRes.ok) {
-        const data = await listRes.json();
-        setList(data.data);
-      }
-
-      if (entriesRes.ok) {
-        const data = await entriesRes.json();
-        setEntries(data.data.entries);
-        setTotal(data.data.pagination.total);
-      }
+      const [listData, entryData] = await Promise.all([listRes.json(), entriesRes.json()]);
+      setList(listData.data);
+      setEntries(entryData.data.entries);
+      setTotal(entryData.data.pagination.total);
+    } catch (error) {
+      setLoadError(uiErrorKey(error, "loadList"));
     } finally {
       setLoading(false);
     }
@@ -68,23 +66,19 @@ export function useList(listId: string) {
 
   const addEntry = useCallback(
     async (recordId: string) => {
-      const res = await fetch(`/api/v1/lists/${listId}/entries`, {
+      await requireOk(await fetch(`/api/v1/lists/${listId}/entries`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ recordId }),
-      });
-      if (res.ok) {
-        fetchData();
-      }
+      }));
+      await fetchData();
     },
     [listId, fetchData]
   );
 
   const removeEntry = useCallback(
     async (entryId: string) => {
-      await fetch(`/api/v1/lists/${listId}/entries/${entryId}`, {
-        method: "DELETE",
-      });
+      await requireOk(await fetch(`/api/v1/lists/${listId}/entries/${entryId}`, { method: "DELETE" }));
       setEntries((prev) => prev.filter((e) => e.id !== entryId));
       setTotal((prev) => prev - 1);
     },
@@ -93,7 +87,11 @@ export function useList(listId: string) {
 
   const updateEntryValues = useCallback(
     async (entryId: string, values: Record<string, unknown>) => {
-      // Optimistic update
+      await requireOk(await fetch(`/api/v1/lists/${listId}/entries/${entryId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ values }),
+      }));
       setEntries((prev) =>
         prev.map((e) =>
           e.id === entryId
@@ -102,11 +100,6 @@ export function useList(listId: string) {
         )
       );
 
-      await fetch(`/api/v1/lists/${listId}/entries/${entryId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ values }),
-      });
     },
     [listId]
   );
@@ -116,6 +109,7 @@ export function useList(listId: string) {
     entries,
     total,
     loading,
+    loadError,
     fetchData,
     addEntry,
     removeEntry,

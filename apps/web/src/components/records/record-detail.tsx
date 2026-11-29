@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import { useTranslations } from "next-intl";
 import type { AttributeType } from "@openclaw-crm/shared";
 import { AttributeCell } from "./attribute-cell";
 import { AttributeEditor } from "./attribute-editor";
-import { cn } from "@/lib/utils";
 import { Pencil } from "lucide-react";
 
 interface AttributeDef {
@@ -25,6 +25,7 @@ interface RecordDetailProps {
 }
 
 export function RecordDetail({ attributes, values, onUpdate }: RecordDetailProps) {
+  const t = useTranslations("recordDetail");
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
 
   return (
@@ -39,7 +40,7 @@ export function RecordDetail({ attributes, values, onUpdate }: RecordDetailProps
             className="group flex items-start gap-2 rounded-md px-3 py-2 hover:bg-muted/30"
           >
             {/* Label */}
-            <div className="w-40 shrink-0 pt-0.5">
+            <div className="w-28 shrink-0 break-words pt-0.5 sm:w-40">
               <span className="text-sm text-muted-foreground">{attr.title}</span>
             </div>
 
@@ -68,7 +69,9 @@ export function RecordDetail({ attributes, values, onUpdate }: RecordDetailProps
                     options={attr.options}
                     statuses={attr.statuses}
                   />
-                  <Pencil className="h-3 w-3 shrink-0 text-muted-foreground/0 group-hover:text-muted-foreground/50" />
+                  <button type="button" aria-label={t("editField", { name: attr.title })} className="shrink-0 text-muted-foreground" onClick={() => setEditingSlug(attr.slug)}>
+                    <Pencil className="h-3 w-3" />
+                  </button>
                 </div>
               )}
             </div>

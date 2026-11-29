@@ -387,6 +387,222 @@ for (const locale of ["en", "ru"] as const) {
   });
 }
 
+for (const locale of ["en", "ru"] as const) {
+  test(`RFC-0003 phase 2: search → record → task, note and list (${locale})`, async ({ page, context, baseURL }) => {
+    test.setTimeout(90_000);
+    const text = (en: string, ru: string) => locale === "en" ? en : ru;
+    const afterSwitch = (en: string, ru: string) => text(ru, en);
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await context.addCookies([
+      { name: "crm_locale", value: locale, url: baseURL! },
+      { name: "better-auth.session_token", value: "localization-fixture", url: baseURL! },
+      { name: "active-workspace-id", value: "workspace-1", url: baseURL! },
+    ]);
+    await page.setViewportSize({ width: 375, height: 812 });
+
+    const name = "АО Север & Co";
+    const listName = "АО Север — список";
+    const taskText = "Связаться с Alice & Co";
+    const noteTitle = "Сводка / Alex";
+    const noteText = "Текст & details";
+    const recordId = "deal-1";
+    const recordUrl = `/objects/deals/${recordId}`;
+    const recordApi = `/api/v1/objects/deals/records/${recordId}`;
+    const listUrl = "/lists/list-1";
+    const listApi = `/api/v1${listUrl}`;
+    const createdAt = "2026-07-14T20:00:00.000Z";
+    const record = { ...usdDeal, createdAt, updatedAt: createdAt, values: { ...usdDeal.values, name } };
+    const list = { id: "list-1", name: listName, objectName: dealObject.singularName, objectPluralName: dealObject.pluralName, attributes: [{ id: "list-field-1", slug: "source", title: "Custom source", type: "text" }] };
+    const searchQueries: string[] = [];
+    const availableQueries: string[] = [];
+    const taskWrites: { content: string; deadline: string; recordIds: string[] }[] = [];
+    const noteWrites: { title: string; content: unknown }[] = [];
+    const entryWrites: { recordId: string }[] = [];
+    let rejectEntry = true;
+    let hasEntry = false;
+    const legacyActivity = { id: "legacy", type: "legacy_event", title: "Сохранённое событие & Co", description: "Original details", createdAt };
+
+    await page.route("**/api/**", (route) => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      const method = route.request().method();
+      const data = (value: unknown) => route.fulfill({ json: { data: value } });
+      const failure = () => route.fulfill({ status: 500, json: { error: { code: "INTERNAL_ERROR", message: "raw internal detail" } } });
+      const task = taskWrites.at(-1);
+      const note = noteWrites.at(-1);
+      if (path === "/api/auth/get-session") return route.fulfill({ json: session });
+      if (path === "/api/v1/workspaces") return data(workspaces);
+      if (path === "/api/v1/lists") return data([list]);
+      if (path === "/api/v1/objects/deals") return data(dealObject);
+      if (path === "/api/v1/search") {
+        const query = url.searchParams.get("q") ?? "";
+        searchQueries.push(query);
+        if (query === "Ошибка") return failure();
+        return data([
+          ...(name.includes(query) ? [{ type: "record", id: recordId, title: name, subtitle: dealObject.singularName, objectName: dealObject.singularName, objectSlug: "deals", url: recordUrl }] : []),
+          ...(listName.includes(query) ? [{ type: "list", id: list.id, title: listName, subtitle: `${dealObject.singularName} list`, objectName: dealObject.singularName, url: listUrl }] : []),
+        ]);
+      }
+      if (path === recordApi) return data(record);
+      if (path === `${recordApi}/related`) return data({ related: [], forward: [] });
+      if (path === `${recordApi}/activity`) return data([
+        { id: "created", type: "created", title: "Record created", createdAt },
+        legacyActivity,
+        ...(note ? [{ id: "note-1", type: "note", title: note.title, noteTitle: note.title, hasNoteContent: true, createdAt }] : []),
+        ...(task ? [{ id: "task-1", type: "task", title: task.content, isCompleted: false, deadline: `${task.deadline}T00:00:00Z`, createdAt }] : []),
+      ]);
+      if (path === `${recordApi}/tasks`) return data(task?.recordIds.includes(recordId) ? [{ ...task, id: "task-1", deadline: `${task.deadline}T00:00:00Z`, isCompleted: false, linkedRecords: [{ id: recordId, displayName: name, objectSlug: "deals" }], assignees: [] }] : []);
+      if (path === "/api/v1/tasks" && method === "POST") {
+        taskWrites.push(route.request().postDataJSON());
+        return data({ id: "task-1" });
+      }
+      if (path === `${recordApi}/notes`) {
+        if (method === "POST") noteWrites.push(route.request().postDataJSON());
+        return data(method === "POST" ? { id: "note-1" } : note ? [{ ...note, id: "note-1", createdAt, updatedAt: createdAt }] : []);
+      }
+      if (path === listApi) return data(list);
+      if (path === `${listApi}/available-records`) {
+        const query = url.searchParams.get("search") ?? "";
+        availableQueries.push(query);
+        return data(!hasEntry && name.includes(query) ? [{ id: recordId, displayName: name }] : []);
+      }
+      if (path === `${listApi}/entries`) {
+        if (method === "POST") {
+          if (rejectEntry) {
+            rejectEntry = false;
+            return failure();
+          }
+          entryWrites.push(route.request().postDataJSON());
+          hasEntry = true;
+          return data({ id: "entry-1" });
+        }
+        return data({ entries: hasEntry ? [{ id: "entry-1", recordId, recordDisplayName: name, recordObjectSlug: "deals", createdAt, listValues: { source: "Сохранённое значение" } }] : [], pagination: { total: Number(hasEntry) } });
+      }
+      if (path === `${listApi}/entries/entry-1` && method === "DELETE") {
+        hasEntry = false;
+        return data({ deleted: true });
+      }
+      return data([]);
+    });
+
+    await page.goto("/search");
+    const searchBox = page.getByRole("textbox", { name: text("Search records and lists…", "Поиск записей и списков…") });
+    await expect(page.getByRole("heading", { name: text("Search", "Поиск"), exact: true })).toBeVisible();
+    await searchBox.fill("Нет совпадений");
+    await searchBox.press("Enter");
+    await expect(page.getByText(text("No results found", "Ничего не найдено"), { exact: true })).toBeVisible();
+    await searchBox.fill("Ошибка");
+    await searchBox.press("Enter");
+    await expect(page.locator('p[role="alert"]')).toHaveText(text("Could not search. Try again.", "Не удалось выполнить поиск. Попробуйте ещё раз."));
+    await expect(page.getByText("raw internal detail")).toHaveCount(0);
+    await searchBox.fill(name);
+    await searchBox.press("Enter");
+    await expect(page.getByRole("link", { name: `${name} ${dealObject.singularName}` })).toHaveAttribute("href", recordUrl);
+    const searchUrl = page.url();
+    expect(new URL(searchUrl).searchParams.get("q")).toBe(name);
+    await page.getByRole("link", { name: `${name} ${dealObject.singularName}` }).press("Enter");
+    await expect(page.getByRole("heading", { name })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("Opportunity name", { exact: true })).toBeVisible();
+    expect(await page.locator("body").evaluate((body) => body.scrollWidth)).toBeLessThanOrEqual(375);
+    await page.getByRole("tab", { name: text("Related", "Связи") }).press("Enter");
+    await expect(page.getByText(text("No related records.", "Связанных записей нет."))).toBeVisible();
+
+    await page.getByRole("tab", { name: text("Tasks", "Задачи") }).press("Enter");
+    await expect(page.getByText(text("No tasks yet", "Задач пока нет"))).toBeVisible();
+    await page.getByRole("button", { name: text("New task", "Новая задача") }).press("Enter");
+    const taskDialog = page.getByRole("dialog");
+    const linkedCount = taskDialog.getByRole("button", { name: text("1 linked record", "1 связанная запись"), exact: true });
+    await linkedCount.click();
+    await expect(taskDialog.getByRole("button", { name: text(`Unlink “${name}”`, `Отвязать «${name}»`) })).toBeVisible();
+    await taskDialog.getByRole("textbox", { name: text("What needs to be done?", "Что нужно сделать?") }).fill(taskText);
+    await taskDialog.getByRole("button", { name: text("No date", "Без даты"), exact: true }).click();
+    await taskDialog.getByRole("button", { name: text("Tomorrow", "Завтра"), exact: true }).click();
+    const tomorrow = await page.evaluate(() => {
+      const day = new Date();
+      day.setDate(day.getDate() + 1);
+      return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+    });
+    await taskDialog.getByRole("button", { name: text("Save", "Сохранить"), exact: true }).click();
+    await expect(taskDialog).not.toBeVisible();
+    await expect(page.getByText(taskText, { exact: true })).toBeVisible();
+    expect(taskWrites).toEqual([expect.objectContaining({ content: taskText, deadline: tomorrow, recordIds: [recordId] })]);
+
+    await page.getByRole("tab", { name: text("Notes", "Заметки") }).press("Enter");
+    await expect(page.getByText(text("No notes yet", "Заметок пока нет"))).toBeVisible();
+    await page.getByRole("button", { name: text("New note", "Новая заметка") }).press("Enter");
+    await page.getByRole("textbox", { name: text("Untitled note", "Заметка без названия") }).fill(noteTitle);
+    await page.getByRole("textbox", { name: text("Note text", "Текст заметки") }).fill(noteText);
+    await page.getByRole("button", { name: text("Save", "Сохранить"), exact: true }).press("Enter");
+    await expect(page.getByRole("button", { name: noteTitle })).toBeVisible();
+    expect(noteWrites).toEqual([{ title: noteTitle, content: expect.objectContaining({ content: [{ type: "paragraph", content: [{ type: "text", text: noteText }] }] }) }]);
+
+    await page.getByRole("tab", { name: new RegExp(`^${text("Activity", "Активность")}`) }).press("Enter");
+    await expect(page.getByText(text("Record created", "Запись создана"), { exact: true })).toBeVisible();
+    await expect(page.getByText(legacyActivity.title, { exact: true })).toBeVisible();
+    await expect(page.getByText(text("Note added", "Заметка добавлена"), { exact: true })).toBeVisible();
+
+    await page.goto("/search?q=" + encodeURIComponent("АО Север"));
+    const listLink = page.getByRole("link", { name: `${listName} ${text("List", "Список")} · ${dealObject.singularName}` }).last();
+    await expect(listLink).toHaveAttribute("href", listUrl);
+    await listLink.press("Enter");
+    await expect(page.getByRole("heading", { name: listName })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(text("No entries yet. Add records to this list.", "Список пуст. Добавьте в него записи."))).toBeVisible();
+    await page.getByRole("button", { name: text("Add record", "Добавить запись"), exact: true }).press("Enter");
+    const addDialog = page.getByRole("dialog", { name: text("Add records to list", "Добавление записей в список") });
+    await addDialog.getByRole("textbox").fill(name);
+    await expect.poll(() => availableQueries.at(-1)).toBe(name);
+    const add = addDialog.getByRole("button", { name, exact: true });
+    await add.press("Enter");
+    await expect(addDialog.getByRole("alert")).toHaveText(text("Could not add the record. Try again.", "Не удалось добавить запись. Попробуйте ещё раз."));
+    await add.press("Enter");
+    await expect(addDialog.getByText(text("No records available to add", "Нет записей для добавления"))).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(addDialog).not.toBeVisible();
+    await expect(page.getByRole("cell", { name, exact: true })).toBeVisible();
+    expect(entryWrites).toEqual([{ recordId }]);
+
+    await page.goto(searchUrl);
+    await expect(searchBox).toHaveValue(name);
+    const targetLocale = locale === "en" ? "ru" : "en";
+    await page.getByLabel(text("Interface language", "Язык интерфейса")).selectOption(targetLocale);
+    await expect(page.locator("html")).toHaveAttribute("lang", targetLocale);
+    await expect(page).toHaveURL(searchUrl);
+    await expect(page.getByRole("textbox", { name: afterSwitch("Search records and lists…", "Поиск записей и списков…") })).toHaveValue(name);
+    expect(searchQueries).toContain(name);
+    await page.getByRole("link", { name: `${name} ${dealObject.singularName}` }).press("Enter");
+    await expect(page.getByRole("heading", { name })).toBeVisible();
+    await page.getByRole("tab", { name: afterSwitch("Tasks", "Задачи") }).press("Enter");
+    await expect(page.getByText(afterSwitch("Due tomorrow", "Срок завтра"), { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: afterSwitch(`Edit task: ${taskText}`, `Редактировать задачу: ${taskText}`) }).press("Enter");
+    await expect(taskDialog.getByRole("button", { name: afterSwitch("Tomorrow", "Завтра"), exact: true })).toBeVisible();
+    await taskDialog.getByRole("button", { name: afterSwitch("1 linked record", "1 связанная запись"), exact: true }).click();
+    await expect(taskDialog.getByRole("button", { name: afterSwitch(`Unlink “${name}”`, `Отвязать «${name}»`) })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("tab", { name: afterSwitch("Notes", "Заметки") }).press("Enter");
+    await page.getByRole("button", { name: noteTitle }).press("Enter");
+    await expect(page.getByRole("textbox", { name: afterSwitch("Note text", "Текст заметки") })).toHaveText(noteText);
+    await page.goto(listUrl);
+    await expect(page.getByRole("heading", { name: listName })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: afterSwitch("Added", "Добавлена") })).toBeVisible();
+    await expect(page.getByRole("columnheader", { name: "Custom source" })).toBeVisible();
+    await expect(page.getByRole("cell", { name, exact: true })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "Сохранённое значение" })).toBeVisible();
+    await expect(page.getByRole("link", { name: afterSwitch("Open record", "Открыть запись") })).toHaveAttribute("href", recordUrl);
+    expect([taskWrites.length, noteWrites.length, entryWrites.length]).toEqual([1, 1, 1]);
+    const remove = page.getByRole("button", { name: afterSwitch("Remove from list", "Убрать из списка") });
+    const confirmation = page.waitForEvent("dialog").then(async (dialog) => {
+      const message = dialog.message();
+      await dialog.accept();
+      return message;
+    });
+    await remove.press("Enter");
+    expect(await confirmation).toBe(afterSwitch(`Remove “${name}” from this list? The record itself will not be deleted.`, `Убрать «${name}» из списка? Сама запись не будет удалена.`));
+    await expect(page.getByRole("cell", { name, exact: true })).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+  });
+}
+
 test("login errors use localized messages rather than provider details", async ({ page }) => {
   let code = "INVALID_EMAIL_OR_PASSWORD";
   await page.route("**/api/auth/get-session", (route) => route.fulfill({ json: null }));

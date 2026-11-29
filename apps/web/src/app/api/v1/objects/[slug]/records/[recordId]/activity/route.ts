@@ -4,7 +4,7 @@ import { getObjectBySlug } from "@/services/objects";
 import { getRecord } from "@/services/records";
 import { db } from "@/db";
 import { notes, tasks, taskRecords } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, inArray } from "drizzle-orm";
 
 export async function GET(
   req: NextRequest,
@@ -37,9 +37,7 @@ export async function GET(
     ? await db
         .select()
         .from(tasks)
-        .where(
-          eq(tasks.id, taskLinks[0].taskId) // simplified - get linked tasks
-        )
+        .where(inArray(tasks.id, taskLinks.map((link) => link.taskId)))
         .orderBy(desc(tasks.createdAt))
     : [];
 
@@ -58,6 +56,8 @@ export async function GET(
       id: `note-${note.id}`,
       type: "note" as const,
       title: note.title || "Untitled note",
+      noteTitle: note.title,
+      hasNoteContent: Boolean(note.content),
       description: note.content ? "Note added" : undefined,
       createdAt: note.createdAt.toISOString(),
       createdBy: note.createdBy,
@@ -67,6 +67,8 @@ export async function GET(
       id: `task-${task.id}`,
       type: "task" as const,
       title: task.content,
+      isCompleted: task.isCompleted,
+      deadline: task.deadline?.toISOString() ?? null,
       description: task.isCompleted ? "Completed" : task.deadline ? `Due ${new Date(task.deadline).toLocaleDateString()}` : undefined,
       createdAt: task.createdAt.toISOString(),
       createdBy: task.createdBy,
