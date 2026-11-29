@@ -35,6 +35,10 @@ export function useObjectRecords(slug: string) {
   const [records, setRecords] = useState<RecordRow[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [objectStatus, setObjectStatus] = useState<"loading" | "ready" | "notFound" | "failed">("loading");
+  const [recordsFailed, setRecordsFailed] = useState(false);
+  const [updateFailed, setUpdateFailed] = useState(false);
+  const recordsRequest = useRef(0);
 
   // Filter & sort state
   const [filter, setFilter] = useState<FilterGroup>(EMPTY_FILTER);
@@ -44,26 +48,35 @@ export function useObjectRecords(slug: string) {
   const hasFilter = filter.conditions.length > 0;
   const hasSort = sorts.length > 0;
 
-  // Fetch object definition once per slug change
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const res = await fetch(`/api/v1/objects/${slug}`);
-      if (res.ok && !cancelled) {
-        const data = await res.json();
-        setObject(data.data);
-      }
-    })();
-    return () => { cancelled = true; };
+  const fetchObject = useCallback(async (signal?: AbortSignal) => {
+    setObjectStatus("loading");
+    setObject(null);
+    try {
+      const res = await fetch(`/api/v1/objects/${slug}`, { signal });
+      const data = res.ok ? await res.json() : null;
+      if (signal?.aborted) return;
+      setObject(data?.data ?? null);
+      setObjectStatus(data?.data ? "ready" : res.status === 404 ? "notFound" : "failed");
+    } catch {
+      if (!signal?.aborted) setObjectStatus("failed");
+    }
   }, [slug]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchObject(controller.signal);
+    return () => controller.abort();
+  }, [fetchObject]);
 
   // Fetch records when slug, filter, or sorts change
   const fetchRecords = useCallback(async () => {
+    const requestId = ++recordsRequest.current;
     setLoading(true);
+    setRecordsFailed(false);
     try {
-      let recData: any;
+      let response: Response;
       if (hasFilter || hasSort) {
-        const queryRes = await fetch(`/api/v1/objects/${slug}/records/query`, {
+        response = await fetch(`/api/v1/objects/${slug}/records/query`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -72,27 +85,25 @@ export function useObjectRecords(slug: string) {
             ...(hasSort ? { sorts } : {}),
           }),
         });
-        if (queryRes.ok) {
-          recData = await queryRes.json();
-        }
       } else {
-        const recRes = await fetch(`/api/v1/objects/${slug}/records?limit=200`);
-        if (recRes.ok) {
-          recData = await recRes.json();
-        }
+        response = await fetch(`/api/v1/objects/${slug}/records?limit=200`);
       }
-
-      if (recData) {
-        setRecords(recData.data.records);
-        setTotal(recData.data.pagination.total);
+      if (!response.ok) throw new Error("Record query failed");
+      const { data } = await response.json();
+      if (requestId === recordsRequest.current) {
+        setRecords(data.records);
+        setTotal(data.pagination.total);
       }
+    } catch {
+      if (requestId === recordsRequest.current) setRecordsFailed(true);
     } finally {
-      setLoading(false);
+      if (requestId === recordsRequest.current) setLoading(false);
     }
   }, [slug, filter, sorts, hasFilter, hasSort]);
 
   useEffect(() => {
-    fetchRecords();
+    void fetchRecords();
+    return () => { ++recordsRequest.current; };
   }, [fetchRecords]);
 
   const updateRecord = useCallback(
@@ -105,13 +116,20 @@ export function useObjectRecords(slug: string) {
         )
       );
 
-      await fetch(`/api/v1/objects/${slug}/records/${recordId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ values: { [attrSlug]: value } }),
-      });
+      setUpdateFailed(false);
+      try {
+        const res = await fetch(`/api/v1/objects/${slug}/records/${recordId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ values: { [attrSlug]: value } }),
+        });
+        if (!res.ok) throw new Error("Record update failed");
+      } catch {
+        setUpdateFailed(true);
+        void fetchRecords();
+      }
     },
-    [slug]
+    [slug, fetchRecords]
   );
 
   const createRecord = useCallback(
@@ -122,9 +140,12 @@ export function useObjectRecords(slug: string) {
         body: JSON.stringify({ values }),
       });
 
-      if (res.ok) {
-        fetchRecords();
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        return payload?.error?.code === "BAD_REQUEST" ? "invalid" as const : "failed" as const;
       }
+      void fetchRecords();
+      return "created" as const;
     },
     [slug, fetchRecords]
   );
@@ -153,6 +174,10 @@ export function useObjectRecords(slug: string) {
     records,
     total,
     loading,
+    objectStatus,
+    recordsFailed,
+    updateFailed,
+    fetchObject,
     fetchData: fetchRecords,
     updateRecord,
     createRecord,

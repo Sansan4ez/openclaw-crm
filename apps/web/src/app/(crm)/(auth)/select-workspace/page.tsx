@@ -13,6 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Loader2, Plus, Building2 } from "lucide-react";
+import { useTranslations } from "next-intl";
 
 interface Workspace {
   id: string;
@@ -22,6 +23,8 @@ interface Workspace {
 }
 
 function SelectWorkspaceForm() {
+  const t = useTranslations("workspace");
+  const roleLabel = (role: string) => role === "owner" || role === "admin" || role === "member" ? t(`roles.${role}`) : role;
   const router = useRouter();
   const searchParams = useSearchParams();
   const wantCreate = searchParams.get("create") === "true";
@@ -31,11 +34,14 @@ function SelectWorkspaceForm() {
   const [showCreate, setShowCreate] = useState(wantCreate);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<"loadFailed" | "selectFailed" | "createFailed" | "nameInvalid" | null>(null);
 
   useEffect(() => {
     fetch("/api/v1/workspaces")
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error("Workspace request failed");
+        return res.json();
+      })
       .then((data) => {
         const list = data.data || [];
         setWorkspaces(list);
@@ -50,27 +56,28 @@ function SelectWorkspaceForm() {
           }
         }
       })
-      .catch(() => {
-        setShowCreate(true);
-      })
+      .catch(() => setError("loadFailed"))
       .finally(() => setLoading(false));
   }, []);
 
   async function selectWorkspace(workspaceId: string) {
-    const res = await fetch("/api/v1/workspaces/switch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    });
-
-    if (res.ok) {
-      router.push("/home");
+    setError(null);
+    try {
+      const res = await fetch("/api/v1/workspaces/switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceId }),
+      });
+      if (res.ok) router.push("/home");
+      else setError("selectFailed");
+    } catch {
+      setError("selectFailed");
     }
   }
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
+    setError(null);
     setCreating(true);
 
     try {
@@ -83,11 +90,11 @@ function SelectWorkspaceForm() {
       if (res.ok) {
         router.push("/home");
       } else {
-        const data = await res.json();
-        setError(data.error?.message || "Failed to create workspace");
+        const data = await res.json().catch(() => null);
+        setError(data?.error?.code === "BAD_REQUEST" ? "nameInvalid" : "createFailed");
       }
     } catch {
-      setError("Something went wrong");
+      setError("createFailed");
     } finally {
       setCreating(false);
     }
@@ -95,31 +102,24 @@ function SelectWorkspaceForm() {
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center py-12">
+      <div role="status" className="flex items-center justify-center py-12">
+        <span className="sr-only">{t("loading")}</span>
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
-  const title = showCreate
-    ? "Create a new workspace"
-    : workspaces.length === 0
-      ? "Create your workspace"
-      : "Select a workspace";
-
-  const description = showCreate
-    ? "Each workspace has its own data, members, and settings"
-    : workspaces.length === 0
-      ? "Get started by creating your first workspace"
-      : "Choose a workspace to continue";
+  const screen = showCreate ? "create" : "select";
 
   return (
     <Card>
       <CardHeader className="text-center">
-        <CardTitle className="text-2xl">{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
+        <CardTitle className="text-2xl">{t(`${screen}.title`)}</CardTitle>
+        <CardDescription>{t(`${screen}.description`)}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {error && <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{t(error)}</p>}
+        {error === "loadFailed" && <Button variant="outline" onClick={() => window.location.reload()}>{t("retry")}</Button>}
         {/* Workspace list */}
         {workspaces.length > 0 && !showCreate && (
           <div className="space-y-2">
@@ -134,7 +134,7 @@ function SelectWorkspaceForm() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium truncate">{ws.name}</p>
-                  <p className="text-xs text-muted-foreground">{ws.role}</p>
+                  <p className="text-xs text-muted-foreground">{roleLabel(ws.role)}</p>
                 </div>
               </button>
             ))}
@@ -145,7 +145,7 @@ function SelectWorkspaceForm() {
               onClick={() => setShowCreate(true)}
             >
               <Plus className="mr-2 h-4 w-4" />
-              Create new workspace
+              {t("new")}
             </Button>
           </div>
         )}
@@ -153,17 +153,12 @@ function SelectWorkspaceForm() {
         {/* Create workspace form */}
         {showCreate && (
           <form onSubmit={handleCreate} className="space-y-4">
-            {error && (
-              <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                {error}
-              </div>
-            )}
             <div className="space-y-2">
-              <Label htmlFor="workspace-name">Workspace name</Label>
+              <Label htmlFor="workspace-name">{t("name")}</Label>
               <Input
                 id="workspace-name"
                 type="text"
-                placeholder="My Workspace"
+                placeholder={t("namePlaceholder")}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 required
@@ -178,7 +173,7 @@ function SelectWorkspaceForm() {
                   className="flex-1"
                   onClick={() => setShowCreate(false)}
                 >
-                  Back
+                  {t("back")}
                 </Button>
               )}
               <Button
@@ -189,11 +184,9 @@ function SelectWorkspaceForm() {
                 {creating ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Creating...
+                    {t("creating")}
                   </>
-                ) : (
-                  "Create workspace"
-                )}
+                ) : t("submit")}
               </Button>
             </div>
           </form>

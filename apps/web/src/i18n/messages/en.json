@@ -1,0 +1,53 @@
+{
+  "language": { "label": "Interface language", "failed": "Could not change the language. Try again." },
+  "common": { "loading": "Loading…", "retry": "Try again", "close": "Close", "cancel": "Cancel", "select": "Select…", "clear": "Clear", "yes": "Yes", "no": "No" },
+  "auth": {
+    "backHome": "Back to home",
+    "login": {
+      "title": "Welcome back", "description": "Sign in to your account", "email": "Email", "password": "Password",
+      "passwordPlaceholder": "Enter your password", "submit": "Sign in", "signingIn": "Signing in…",
+      "ssoLinked": "Keycloak account linked.", "linkSso": "Link Keycloak to this account", "signInSso": "Sign in with Keycloak",
+      "signUpPrompt": "Don't have an account? <link>Sign up</link>",
+      "errors": {
+        "credentials": "Invalid email or password.", "retry": "Could not sign in. Please try again.",
+        "ssoStart": "Could not start Keycloak authentication.", "ssoFailed": "Keycloak sign-in failed. Make sure your account is linked and has CRM access."
+      }
+    }
+  },
+  "workspace": {
+    "loading": "Loading workspaces…", "retry": "Try again", "loadFailed": "Could not load workspaces.",
+    "selectFailed": "Could not select this workspace. Try again.", "createFailed": "Could not create the workspace. Try again.", "nameInvalid": "Enter a valid workspace name.",
+    "create": { "title": "Create a new workspace", "description": "Each workspace has its own data, members, and settings" },
+    "select": { "title": "Select a workspace", "description": "Choose a workspace to continue" },
+    "roles": { "owner": "Owner", "admin": "Administrator", "member": "Member" },
+    "new": "Create new workspace", "name": "Workspace name", "namePlaceholder": "My Workspace", "back": "Back", "creating": "Creating…", "submit": "Create workspace"
+  },
+  "nav": {
+    "primary": "Main navigation", "home": "Home", "chat": "Chat", "tasks": "Tasks", "notes": "Notes", "notifications": "Notifications", "people": "People", "companies": "Companies", "deals": "Deals",
+    "docs": "Docs", "settings": "Settings", "createWorkspace": "Create workspace", "switchWorkspace": "Switch workspace", "newList": "New list",
+    "darkMode": "Dark mode", "lightMode": "Light mode", "openMenu": "Open menu", "search": "Search…", "signOut": "Sign out"
+  },
+  "listCreation": { "title": "Create list", "name": "Name", "placeholder": "e.g. Enterprise prospects", "objectType": "Object type", "submit": "Create" },
+  "palette": {
+    "label": "Command palette", "input": "Search records, lists, or navigate…", "searching": "Searching…", "empty": "No results found.",
+    "hint": "Type to search or select a page below.", "results": "Search Results", "pages": "Pages", "viewAll": "View all results for “{query}”"
+  },
+  "records": {
+    "count": "{count, plural, one {# record} other {# records}}", "objectNotFound": "Object not found", "objectFailed": "Could not load this object.",
+    "filter": "Filter", "sort": "Sort", "table": "Table", "board": "Board", "export": "Export", "import": "Import", "refresh": "Refresh records", "sortedBy": "Sorted by:",
+    "newRecord": "New record", "openRecord": "Open record", "loadFailed": "Could not load records.", "updateFailed": "Could not save changes. Try again.",
+    "emptyTable": "No records to display.", "emptyColumn": "No records", "noStatus": "No status", "unnamed": "Unnamed", "interaction": "Interaction",
+    "createDescription": "Fill in the fields to create a record in “{objectName}”.", "create": "Create", "creating": "Creating…", "createInvalid": "Check the fields and try again.", "createFailed": "Could not create the record. Try again.",
+    "amount": "Amount", "rate": "Set rating to {value}", "firstName": "First name", "lastName": "Last name", "searchRecords": "Search records…", "notFound": "No records found",
+    "dragRecord": "Drag “{name}”", "dragInstructions": "Use a pointer to move cards between columns.", "dragStarted": "Card picked up.", "dragOver": "Over column “{column}”.", "dragFinished": "Card dropped.", "dragCancelled": "Card movement cancelled."
+  },
+  "filters": {
+    "title": "Filters", "where": "Where", "and": "and", "or": "or", "field": "Field", "operator": "Operator", "value": "Value", "remove": "Remove filter", "clearAll": "Clear all",
+    "empty": "No filters applied. Add a filter to narrow down records.", "add": "Add filter",
+    "operators": { "equals": "is", "not_equals": "is not", "contains": "contains", "not_contains": "does not contain", "starts_with": "starts with", "ends_with": "ends with", "greater_than": "greater than", "less_than": "less than", "greater_than_or_equals": "at least", "less_than_or_equals": "at most", "is_empty": "is empty", "is_not_empty": "is not empty", "in": "is any of", "not_in": "is none of" }
+  },
+  "sorting": {
+    "title": "Sort", "first": "Sort by", "then": "Then by", "field": "Sort field", "asc": "Ascending", "desc": "Descending", "remove": "Remove sort",
+    "empty": "No sorts applied. Records are sorted by creation date.", "add": "Add sort"
+  }
+}

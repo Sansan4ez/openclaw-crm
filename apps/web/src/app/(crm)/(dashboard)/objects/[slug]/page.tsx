@@ -24,17 +24,28 @@ import {
   Upload,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useFormatter, useTranslations } from "next-intl";
 
 export default function ObjectPage() {
-  const params = useParams<{ slug: string }>();
+  const { slug } = useParams<{ slug: string }>();
+  return <ObjectRecords key={slug} slug={slug} />;
+}
+
+function ObjectRecords({ slug }: { slug: string }) {
+  const t = useTranslations("records");
+  const common = useTranslations("common");
+  const format = useFormatter();
   const router = useRouter();
-  const slug = params.slug;
 
   const {
     object,
     records,
     total,
     loading,
+    objectStatus,
+    recordsFailed,
+    updateFailed,
+    fetchObject,
     fetchData,
     updateRecord,
     createRecord,
@@ -60,18 +71,13 @@ export default function ObjectPage() {
   const statusAttr = object?.attributes.find((a) => a.type === "status");
   const hasBoardView = !!statusAttr;
 
-  if (loading && !object) {
-    return (
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        Loading...
-      </div>
-    );
-  }
-
   if (!object) {
     return (
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        Object not found
+      <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
+        <p role={objectStatus === "loading" ? "status" : "alert"}>
+          {objectStatus === "loading" ? common("loading") : t(objectStatus === "notFound" ? "objectNotFound" : "objectFailed")}
+        </p>
+        {objectStatus === "failed" && <Button variant="outline" onClick={() => void fetchObject()}>{common("retry")}</Button>}
       </div>
     );
   }
@@ -79,33 +85,36 @@ export default function ObjectPage() {
   return (
     <div className="flex h-full flex-col">
       {/* Toolbar */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-2">
+      <div className="relative flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
         <div className="flex items-center gap-3">
           <h1 className="text-lg font-semibold">{object.pluralName}</h1>
           <span className="text-sm text-muted-foreground">
-            {total} {total === 1 ? "record" : "records"}
+            {!loading && !recordsFailed && t("count", { count: total })}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Filter button */}
           <Popover
             open={filterOpen}
             onOpenChange={setFilterOpen}
+            positionRelativeToTrigger={false}
             align="end"
+            className="right-4 max-w-[calc(100%-2rem)]"
             trigger={
               <Button
                 variant="ghost"
                 size="sm"
+                aria-expanded={filterOpen}
                 className={cn(
                   "text-xs gap-1",
                   hasFilter && "text-primary"
                 )}
               >
                 <Filter className="h-3.5 w-3.5" />
-                Filter
+                {t("filter")}
                 {hasFilter && (
                   <span className="ml-0.5 rounded-full bg-primary/20 px-1.5 text-[10px] text-primary">
-                    {filter.conditions.length}
+                    {format.number(filter.conditions.length)}
                   </span>
                 )}
               </Button>
@@ -123,21 +132,24 @@ export default function ObjectPage() {
           <Popover
             open={sortOpen}
             onOpenChange={setSortOpen}
+            positionRelativeToTrigger={false}
             align="end"
+            className="right-4 max-w-[calc(100%-2rem)]"
             trigger={
               <Button
                 variant="ghost"
                 size="sm"
+                aria-expanded={sortOpen}
                 className={cn(
                   "text-xs gap-1",
                   hasSort && "text-primary"
                 )}
               >
                 <ArrowUpDown className="h-3.5 w-3.5" />
-                Sort
+                {t("sort")}
                 {hasSort && (
                   <span className="ml-0.5 rounded-full bg-primary/20 px-1.5 text-[10px] text-primary">
-                    {sorts.length}
+                    {format.number(sorts.length)}
                   </span>
                 )}
               </Button>
@@ -156,6 +168,7 @@ export default function ObjectPage() {
             <div className="flex items-center rounded-md border border-border">
               <button
                 onClick={() => setView("table")}
+                aria-pressed={view === "table"}
                 className={cn(
                   "flex items-center gap-1 px-2.5 py-1 text-xs transition-colors rounded-l-md",
                   view === "table"
@@ -164,10 +177,11 @@ export default function ObjectPage() {
                 )}
               >
                 <Table2 className="h-3.5 w-3.5" />
-                Table
+                {t("table")}
               </button>
               <button
                 onClick={() => setView("board")}
+                aria-pressed={view === "board"}
                 className={cn(
                   "flex items-center gap-1 px-2.5 py-1 text-xs transition-colors rounded-r-md",
                   view === "board"
@@ -176,7 +190,7 @@ export default function ObjectPage() {
                 )}
               >
                 <Kanban className="h-3.5 w-3.5" />
-                Board
+                {t("board")}
               </button>
             </div>
           )}
@@ -192,7 +206,7 @@ export default function ObjectPage() {
             }}
           >
             <Download className="h-3.5 w-3.5" />
-            Export
+            {t("export")}
           </Button>
           <Button
             variant="ghost"
@@ -201,15 +215,15 @@ export default function ObjectPage() {
             onClick={() => setImportOpen(true)}
           >
             <Upload className="h-3.5 w-3.5" />
-            Import
+            {t("import")}
           </Button>
 
-          <Button variant="ghost" size="icon" onClick={fetchData} disabled={loading}>
+          <Button variant="ghost" size="icon" aria-label={t("refresh")} onClick={fetchData} disabled={loading}>
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
           </Button>
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="mr-1 h-4 w-4" />
-            New {object.singularName}
+            {t("newRecord")}
           </Button>
         </div>
       </div>
@@ -229,7 +243,7 @@ export default function ObjectPage() {
       {/* Active sort indicator */}
       {hasSort && (
         <div className="border-b border-border/50 px-4 py-1.5 flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">Sorted by:</span>
+          <span className="text-xs text-muted-foreground">{t("sortedBy")}</span>
           {sorts.map((sort, i) => {
             const attr = object.attributes.find((a) => a.slug === sort.attribute);
             return (
@@ -246,14 +260,22 @@ export default function ObjectPage() {
             onClick={clearSorts}
             className="text-xs text-muted-foreground hover:text-foreground ml-2"
           >
-            Clear
+            {common("clear")}
           </button>
         </div>
       )}
 
+      {updateFailed && <p role="alert" className="px-4 py-2 text-sm text-destructive">{t("updateFailed")}</p>}
       {/* Content */}
       <div className="flex-1 overflow-hidden">
-        {view === "table" ? (
+        {loading ? (
+          <p role="status" className="p-4 text-sm text-muted-foreground">{common("loading")}</p>
+        ) : recordsFailed ? (
+          <div className="space-y-2 p-4">
+            <p role="alert" className="text-sm text-destructive">{t("loadFailed")}</p>
+            <Button variant="outline" onClick={fetchData}>{common("retry")}</Button>
+          </div>
+        ) : view === "table" ? (
           <RecordTable
             attributes={object.attributes as any}
             records={records}
@@ -291,7 +313,6 @@ export default function ObjectPage() {
             onClickRecord={(recordId) =>
               router.push(`/objects/${slug}/${recordId}`)
             }
-            objectSlug={slug}
           />
         )}
       </div>

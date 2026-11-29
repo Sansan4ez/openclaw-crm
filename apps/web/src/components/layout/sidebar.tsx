@@ -31,25 +31,26 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useTheme } from "next-themes";
+import { useFormatter, useTranslations } from "next-intl";
 
 const mainNav = [
-  { href: "/home", label: "Home", icon: Home },
-  { href: "/chat", label: "Chat", icon: MessageSquare },
-  { href: "/tasks", label: "Tasks", icon: CheckSquare },
-  { href: "/notes", label: "Notes", icon: StickyNote },
-  { href: "/notifications", label: "Notifications", icon: Bell },
-];
+  { href: "/home", label: "home", icon: Home },
+  { href: "/chat", label: "chat", icon: MessageSquare },
+  { href: "/tasks", label: "tasks", icon: CheckSquare },
+  { href: "/notes", label: "notes", icon: StickyNote },
+  { href: "/notifications", label: "notifications", icon: Bell },
+] as const;
 
 const objectNav = [
-  { href: "/objects/people", label: "People", icon: Users },
-  { href: "/objects/companies", label: "Companies", icon: Building2 },
-  { href: "/objects/deals", label: "Deals", icon: Handshake },
-];
+  { href: "/objects/people", label: "people", icon: Users },
+  { href: "/objects/companies", label: "companies", icon: Building2 },
+  { href: "/objects/deals", label: "deals", icon: Handshake },
+] as const;
 
 const bottomNav = [
-  { href: "/docs", label: "Docs", icon: BookOpen },
-  { href: "/settings", label: "Settings", icon: Settings },
-];
+  { href: "/docs", label: "docs", icon: BookOpen },
+  { href: "/settings", label: "settings", icon: Settings },
+] as const;
 
 interface ListItem {
   id: string;
@@ -66,6 +67,8 @@ interface Workspace {
 }
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
+  const t = useTranslations("nav");
+  const format = useFormatter();
   const pathname = usePathname();
   const [lists, setLists] = useState<ListItem[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
@@ -137,7 +140,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       <div className="flex h-14 items-center px-2.5">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left hover:bg-sidebar-accent transition-colors">
+            <button aria-label={t("switchWorkspace")} className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left hover:bg-sidebar-accent transition-colors">
               <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-foreground/10 text-xs font-semibold text-foreground shrink-0">
                 {activeWorkspace?.name?.charAt(0)?.toUpperCase() || "O"}
               </div>
@@ -175,7 +178,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             <DropdownMenuItem asChild>
               <Link href="/select-workspace?create=true" className="flex items-center gap-2">
                 <Plus className="h-4 w-4" />
-                <span>Create workspace</span>
+                <span>{t("createWorkspace")}</span>
               </Link>
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -183,11 +186,12 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       </div>
 
       {/* Main navigation */}
-      <nav className="flex-1 space-y-0.5 px-2 py-2 overflow-y-auto">
+      <nav aria-label={t("primary")} className="flex-1 space-y-0.5 px-2 py-2 overflow-y-auto">
         {mainNav.map((item) => (
           <NavItem
             key={item.href}
             {...item}
+            label={t(item.label)}
             active={pathname === item.href}
             expanded={expanded}
             onClick={onNavigate}
@@ -200,6 +204,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <NavItem
             key={item.href}
             {...item}
+            label={t(item.label)}
             active={pathname.startsWith(item.href)}
             expanded={expanded}
             onClick={onNavigate}
@@ -225,7 +230,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
                   <List className="h-4 w-4 shrink-0" />
                   <span className="truncate">{list.name}</span>
                   <span className="ml-auto text-xs text-muted-foreground">
-                    {list.entryCount}
+                    {format.number(list.entryCount)}
                   </span>
                 </Link>
               ))}
@@ -239,7 +244,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
             className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground transition-colors"
           >
             <Plus className="h-4 w-4 shrink-0" />
-            <span>New list</span>
+            <span>{t("newList")}</span>
           </button>
         )}
       </nav>
@@ -250,6 +255,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           <NavItem
             key={item.href}
             {...item}
+            label={t(item.label)}
             active={pathname.startsWith(item.href)}
             expanded={expanded}
             onClick={onNavigate}
@@ -258,6 +264,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
         {/* Theme toggle */}
         <button
+          aria-label={t(theme === "dark" ? "lightMode" : "darkMode")}
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
           className={cn(
             "flex w-full items-center rounded-lg py-1.5 text-sm transition-colors text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
@@ -269,7 +276,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           ) : (
             <Moon className="h-4 w-4 shrink-0" />
           )}
-          {expanded && <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>}
+          {expanded && <span>{t(theme === "dark" ? "lightMode" : "darkMode")}</span>}
         </button>
       </div>
 
@@ -301,6 +308,8 @@ function NavItem({
     <Link
       href={href}
       onClick={onClick}
+      aria-label={label}
+      aria-current={active ? "page" : undefined}
       title={!expanded ? label : undefined}
       className={cn(
         "flex items-center rounded-lg py-1.5 text-sm transition-colors",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useCallback, useId } from "react";
 import type { AttributeType } from "@openclaw-crm/shared";
 import {
   Dialog,
@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Star, X, Building2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useFormatter, useTranslations } from "next-intl";
 
 interface AttributeDef {
   id: string;
@@ -30,7 +31,7 @@ interface AttributeDef {
 interface RecordCreateModalProps {
   open: boolean;
   onClose: () => void;
-  onSubmit: (values: Record<string, unknown>) => void;
+  onSubmit: (values: Record<string, unknown>) => Promise<"created" | "invalid" | "failed">;
   attributes: AttributeDef[];
   objectName: string;
 }
@@ -42,6 +43,9 @@ export function RecordCreateModal({
   attributes,
   objectName,
 }: RecordCreateModalProps) {
+  const t = useTranslations("records");
+  const common = useTranslations("common");
+  const [error, setError] = useState<"createInvalid" | "createFailed" | null>(null);
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -51,24 +55,37 @@ export function RecordCreateModal({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    setError(null);
     setSubmitting(true);
     try {
-      await onSubmit(values);
+      const result = await onSubmit(values);
+      if (result !== "created") {
+        setError(result === "invalid" ? "createInvalid" : "createFailed");
+        return;
+      }
       setValues({});
       onClose();
+    } catch {
+      setError("createFailed");
     } finally {
       setSubmitting(false);
     }
   }
 
+  function close() {
+    setError(null);
+    onClose();
+  }
+
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-h-[80vh] overflow-auto">
+    <Dialog open={open} onOpenChange={(v) => !v && close()}>
+      <DialogContent closeLabel={common("close")} className="max-h-[80vh] overflow-auto">
         <DialogHeader>
-          <DialogTitle>Create {objectName}</DialogTitle>
-          <DialogDescription>Fill in the fields to create a new record.</DialogDescription>
+          <DialogTitle>{t("newRecord")}</DialogTitle>
+          <DialogDescription>{t("createDescription", { objectName })}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
+          {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
           {attributes.map((attr) => (
             <FieldInput
               key={attr.id}
@@ -78,11 +95,11 @@ export function RecordCreateModal({
             />
           ))}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              Cancel
+            <Button type="button" variant="outline" onClick={close}>
+              {common("cancel")}
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? "Creating..." : "Create"}
+              {t(submitting ? "creating" : "create")}
             </Button>
           </DialogFooter>
         </form>
@@ -100,17 +117,22 @@ function FieldInput({
   value: unknown;
   onChange: (val: unknown) => void;
 }) {
-  const { type, title, isRequired, slug } = attr;
+  const t = useTranslations("records");
+  const common = useTranslations("common");
+  const format = useFormatter();
+  const { type, title, isRequired } = attr;
+  const fieldId = useId();
 
   return (
-    <div className="space-y-1.5">
-      <Label>
+    <div className="space-y-1.5" role="group" aria-labelledby={`${fieldId}-label`}>
+      <Label id={`${fieldId}-label`} htmlFor={fieldId}>
         {title}
         {isRequired && <span className="ml-1 text-destructive">*</span>}
       </Label>
 
       {type === "text" || type === "email_address" || type === "phone_number" || type === "domain" ? (
         <Input
+          id={fieldId}
           type={type === "email_address" ? "email" : type === "phone_number" ? "tel" : "text"}
           value={(value as string) ?? ""}
           onChange={(e) => onChange(e.target.value || null)}
@@ -118,6 +140,7 @@ function FieldInput({
         />
       ) : type === "number" ? (
         <Input
+          id={fieldId}
           type="number"
           value={value !== null && value !== undefined ? String(value) : ""}
           onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
@@ -125,9 +148,10 @@ function FieldInput({
         />
       ) : type === "currency" ? (
         <Input
+          id={fieldId}
           type="number"
           step="0.01"
-          placeholder="Amount"
+          placeholder={t("amount")}
           value={(value as { amount?: number })?.amount?.toString() ?? ""}
           onChange={(e) =>
             onChange(
@@ -140,6 +164,7 @@ function FieldInput({
         />
       ) : type === "date" ? (
         <Input
+          id={fieldId}
           type="date"
           value={(value as string) ?? ""}
           onChange={(e) => onChange(e.target.value || null)}
@@ -148,6 +173,7 @@ function FieldInput({
       ) : type === "checkbox" ? (
         <div className="flex items-center">
           <input
+            id={fieldId}
             type="checkbox"
             checked={!!value}
             onChange={(e) => onChange(e.target.checked)}
@@ -156,12 +182,13 @@ function FieldInput({
         </div>
       ) : type === "select" ? (
         <select
+          id={fieldId}
           className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm"
           value={(value as string) ?? ""}
           onChange={(e) => onChange(e.target.value || null)}
           required={isRequired}
         >
-          <option value="">Select...</option>
+          <option value="">{common("select")}</option>
           {attr.options?.map((opt) => (
             <option key={opt.id} value={opt.id}>
               {opt.title}
@@ -170,12 +197,13 @@ function FieldInput({
         </select>
       ) : type === "status" ? (
         <select
+          id={fieldId}
           className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm"
           value={(value as string) ?? ""}
           onChange={(e) => onChange(e.target.value || null)}
           required={isRequired}
         >
-          <option value="">Select...</option>
+          <option value="">{common("select")}</option>
           {attr.statuses?.map((s) => (
             <option key={s.id} value={s.id}>
               {s.title}
@@ -188,6 +216,7 @@ function FieldInput({
             <button
               key={i}
               type="button"
+              aria-label={t("rate", { value: format.number(i + 1) })}
               onClick={() => onChange(i + 1)}
             >
               <Star
@@ -199,7 +228,8 @@ function FieldInput({
       ) : type === "personal_name" ? (
         <div className="flex gap-2">
           <Input
-            placeholder="First name"
+            aria-label={t("firstName")}
+            placeholder={t("firstName")}
             value={(value as { firstName?: string })?.firstName ?? ""}
             onChange={(e) => {
               const pn = (value as { firstName?: string; lastName?: string }) || {};
@@ -213,7 +243,8 @@ function FieldInput({
             required={isRequired}
           />
           <Input
-            placeholder="Last name"
+            aria-label={t("lastName")}
+            placeholder={t("lastName")}
             value={(value as { lastName?: string })?.lastName ?? ""}
             onChange={(e) => {
               const pn = (value as { firstName?: string; lastName?: string }) || {};
@@ -229,6 +260,7 @@ function FieldInput({
       ) : type === "record_reference" ? (
         <RecordReferencePicker
           value={value as string | null}
+          fieldId={fieldId}
           onChange={onChange}
         />
       ) : type === "actor_reference" ? (
@@ -236,6 +268,7 @@ function FieldInput({
         null
       ) : (
         <Input
+          id={fieldId}
           value={(value as string) ?? ""}
           onChange={(e) => onChange(e.target.value || null)}
         />
@@ -254,11 +287,15 @@ const OBJECT_COLORS: Record<string, string> = {
 
 function RecordReferencePicker({
   value,
+  fieldId,
   onChange,
 }: {
   value: string | null;
+  fieldId: string;
   onChange: (val: unknown) => void;
 }) {
+  const t = useTranslations("records");
+  const common = useTranslations("common");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<
     { recordId: string; displayName: string; objectSlug: string; objectName: string }[]
@@ -357,7 +394,7 @@ function RecordReferencePicker({
     return (
       <div className="flex items-center gap-2 rounded-md border border-input px-3 py-1.5">
         <span className="text-sm flex-1 truncate">{selectedDisplay}</span>
-        <button type="button" onClick={handleClear} className="text-muted-foreground hover:text-foreground">
+        <button type="button" aria-label={common("clear")} onClick={handleClear} className="text-muted-foreground hover:text-foreground">
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
@@ -373,16 +410,17 @@ function RecordReferencePicker({
           search(e.target.value);
         }}
         onFocus={handleFocus}
-        placeholder="Search records..."
+        id={fieldId}
+        placeholder={t("searchRecords")}
         className="h-9"
       />
       {showDropdown && (
         <div className="absolute z-50 mt-1 w-full max-h-48 overflow-auto rounded-md border bg-popover shadow-lg">
           {loading && results.length === 0 && (
-            <p className="text-xs text-muted-foreground text-center py-3">Loading...</p>
+            <p className="text-xs text-muted-foreground text-center py-3">{common("loading")}</p>
           )}
           {!loading && results.length === 0 && (
-            <p className="text-xs text-muted-foreground text-center py-3">No records found</p>
+            <p className="text-xs text-muted-foreground text-center py-3">{t("notFound")}</p>
           )}
           {results.map((rec) => (
             <button

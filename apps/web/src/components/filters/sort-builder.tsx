@@ -4,6 +4,7 @@ import type { SortConfig } from "@openclaw-crm/shared";
 import type { AttributeType } from "@openclaw-crm/shared";
 import { Button } from "@/components/ui/button";
 import { Plus, Trash2, X, ArrowUp, ArrowDown } from "lucide-react";
+import { useTranslations } from "next-intl";
 
 interface AttributeDef {
   id: string;
@@ -25,6 +26,8 @@ export function SortBuilder({
   onChange,
   onClose,
 }: SortBuilderProps) {
+  const t = useTranslations("sorting");
+  const common = useTranslations("common");
   // Only show sortable attributes (exclude json-stored ones like location, personal_name)
   const sortableAttrs = attributes.filter(
     (a) =>
@@ -53,10 +56,10 @@ export function SortBuilder({
   }
 
   return (
-    <div className="w-[360px] space-y-3">
+    <div className="w-[min(360px,calc(100vw-3rem))] space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium">Sort</h3>
-        <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+        <h3 className="text-sm font-medium">{t("title")}</h3>
+        <button aria-label={common("close")} onClick={onClose} className="text-muted-foreground hover:text-foreground">
           <X className="h-4 w-4" />
         </button>
       </div>
@@ -66,11 +69,12 @@ export function SortBuilder({
           {sorts.map((sort, index) => (
             <div key={index} className="flex items-center gap-2">
               <span className="w-14 shrink-0 text-xs text-muted-foreground text-right">
-                {index === 0 ? "Sort by" : "then by"}
+                {t(index === 0 ? "first" : "then")}
               </span>
 
               {/* Attribute select */}
               <select
+                aria-label={t("field")}
                 value={sort.attribute}
                 onChange={(e) =>
                   updateSort(index, { attribute: e.target.value })
@@ -96,18 +100,19 @@ export function SortBuilder({
                 {sort.direction === "asc" ? (
                   <>
                     <ArrowUp className="h-3 w-3" />
-                    Asc
+                    {t("asc")}
                   </>
                 ) : (
                   <>
                     <ArrowDown className="h-3 w-3" />
-                    Desc
+                    {t("desc")}
                   </>
                 )}
               </button>
 
               {/* Remove */}
               <button
+                aria-label={t("remove")}
                 onClick={() => removeSort(index)}
                 className="shrink-0 text-muted-foreground hover:text-destructive"
               >
@@ -120,7 +125,7 @@ export function SortBuilder({
 
       {sorts.length === 0 && (
         <p className="text-xs text-muted-foreground py-2">
-          No sorts applied. Records are sorted by creation date.
+          {t("empty")}
         </p>
       )}
 
@@ -132,7 +137,7 @@ export function SortBuilder({
         disabled={sorts.length >= sortableAttrs.length}
       >
         <Plus className="mr-1 h-3.5 w-3.5" />
-        Add sort
+        {t("add")}
       </Button>
     </div>
   );

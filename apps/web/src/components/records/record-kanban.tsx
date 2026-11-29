@@ -19,6 +19,8 @@ import type { AttributeType } from "@openclaw-crm/shared";
 import { cn } from "@/lib/utils";
 import { GripVertical } from "lucide-react";
 import { extractPersonalName } from "@/lib/display-name";
+import { useFormatter, useTranslations } from "next-intl";
+import { formatTimestamp, readMoney, sumSingleCurrency, useBrowserTimeZone, useRecordFormats } from "@/i18n/record-formats";
 
 // ─── Types ───────────────────────────────────────────────────────────
 
@@ -56,7 +58,6 @@ interface RecordKanbanProps {
   onMoveRecord: (recordId: string, newStatusId: string) => void;
   onReorder: (columnRecordIds: string[]) => void;
   onClickRecord: (recordId: string) => void;
-  objectSlug: string;
 }
 
 // ─── Kanban Board ────────────────────────────────────────────────────
@@ -68,8 +69,8 @@ export function RecordKanban({
   onMoveRecord,
   onReorder,
   onClickRecord,
-  objectSlug,
 }: RecordKanbanProps) {
+  const t = useTranslations("records");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [insertInfo, setInsertInfo] = useState<InsertInfo | null>(null);
   const boardRef = useRef<HTMLDivElement>(null);
@@ -255,13 +256,22 @@ export function RecordKanban({
       onDragEnd={handleDragEnd}
       measuring={measuring}
       autoScroll={false}
+      accessibility={{
+        screenReaderInstructions: { draggable: t("dragInstructions") },
+        announcements: {
+          onDragStart: () => t("dragStarted"),
+          onDragOver: ({ over }) => over ? t("dragOver", { column: statuses.find((status) => status.id === over.id)?.title ?? t("noStatus") }) : undefined,
+          onDragEnd: ({ over }) => over && over.id !== "_unset" ? t("dragFinished") : t("dragCancelled"),
+          onDragCancel: () => t("dragCancelled"),
+        },
+      }}
     >
       <div ref={boardRef} className="flex h-full gap-3 overflow-x-auto p-4">
         {/* Unset column (only if there are records without status) */}
         {(columnMap.get("_unset")?.length ?? 0) > 0 && (
           <KanbanColumn
             id="_unset"
-            title="No Status"
+            title={t("noStatus")}
             color="#666"
             records={columnMap.get("_unset") || []}
             nameAttr={nameAttr}
@@ -331,14 +341,9 @@ function KanbanColumn({
 }) {
   const { setNodeRef, isOver } = useDroppable({ id });
 
-  const count = records.length;
-  let currencySum: number | null = null;
-  if (currencyAttr) {
-    currencySum = records.reduce((sum, rec) => {
-      const val = rec.values[currencyAttr.slug] as { amount?: number } | undefined;
-      return sum + (val?.amount ?? 0);
-    }, 0);
-  }
+  const t = useTranslations("records");
+  const format = useRecordFormats();
+  const total = currencyAttr && sumSingleCurrency(records.map((record) => record.values[currencyAttr.slug]));
 
   const showInsert = insertInfo?.columnId === id && activeId;
   // Filter out the actively dragged card from display
@@ -363,22 +368,19 @@ function KanbanColumn({
           style={{ backgroundColor: color }}
         />
         <span className="text-sm font-medium truncate">{title}</span>
-        <span className="ml-auto text-xs text-muted-foreground">{count}</span>
+        <span className="ml-auto text-xs text-muted-foreground">{format.number(records.length)}</span>
       </div>
 
       {/* Currency total */}
-      {currencySum !== null && currencySum > 0 && (
-        <div className="px-3 py-1.5 text-xs text-muted-foreground border-b border-border/30">
-          {new Intl.NumberFormat("en-US", {
-            style: "currency",
-            currency: "USD",
-            maximumFractionDigits: 0,
-          }).format(currencySum)}
+      {total && (
+        <div className="border-b border-border/30 px-3 py-1.5 text-xs text-muted-foreground" data-testid="column-total">
+          {format.money(total)}
         </div>
       )}
 
       {/* Cards */}
       <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+        {!records.length && <p className="py-2 text-center text-xs text-muted-foreground">{t("emptyColumn")}</p>}
         {visibleRecords.map((record, i) => (
           <div key={record.id}>
             {insertIdx === i && <InsertIndicator />}
@@ -438,10 +440,10 @@ function KanbanCard({
     isDragging,
   } = useDraggable({ id: record.id });
 
-  const displayName = getDisplayName(record, nameAttr);
-  const currencyVal = currencyAttr
-    ? (record.values[currencyAttr.slug] as { amount?: number; currencyCode?: string } | undefined)
-    : undefined;
+  const t = useTranslations("records");
+  const format = useRecordFormats();
+  const displayName = getDisplayName(record, t("unnamed"), nameAttr);
+  const money = currencyAttr && readMoney(record.values[currencyAttr.slug]);
 
   const extraFields = attributes
     .filter(
@@ -467,6 +469,7 @@ function KanbanCard({
         <button
           {...dragAttrs}
           {...listeners}
+          aria-label={t("dragRecord", { name: displayName })}
           className="mt-0.5 shrink-0 cursor-grab opacity-0 group-hover:opacity-60 active:cursor-grabbing"
           onClick={(e) => e.stopPropagation()}
         >
@@ -475,14 +478,7 @@ function KanbanCard({
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium truncate">{displayName}</p>
 
-          {currencyVal?.amount != null && (
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {new Intl.NumberFormat("en-US", {
-                style: "currency",
-                currency: currencyVal.currencyCode || "USD",
-              }).format(currencyVal.amount)}
-            </p>
-          )}
+          {money && <p className="mt-0.5 text-xs text-muted-foreground">{format.money(money)}</p>}
 
           {extraFields.length > 0 && (
             <div className="mt-1.5 space-y-0.5">
@@ -491,7 +487,7 @@ function KanbanCard({
                 return (
                   <p key={attr.slug} className="text-xs text-muted-foreground truncate">
                     <span className="text-muted-foreground/60">{attr.title}: </span>
-                    {formatCardValue(val, attr.type)}
+                    {attr.type === "timestamp" ? <CardTimestamp value={val} /> : formatCardValue(val, attr.type, format)}
                   </p>
                 );
               })}
@@ -514,45 +510,47 @@ function KanbanCardOverlay({
   currencyAttr?: AttributeDef;
   attributes: AttributeDef[];
 }) {
-  const displayName = getDisplayName(record, nameAttr);
-  const currencyVal = currencyAttr
-    ? (record.values[currencyAttr.slug] as { amount?: number; currencyCode?: string } | undefined)
-    : undefined;
+  const t = useTranslations("records");
+  const format = useRecordFormats();
+  const displayName = getDisplayName(record, t("unnamed"), nameAttr);
+  const money = currencyAttr && readMoney(record.values[currencyAttr.slug]);
 
   return (
     <div className="w-68 rounded-md border border-primary/50 bg-background p-2.5 shadow-lg">
       <p className="text-sm font-medium truncate">{displayName}</p>
-      {currencyVal?.amount != null && (
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {new Intl.NumberFormat("en-US", {
-            style: "currency",
-            currency: currencyVal.currencyCode || "USD",
-          }).format(currencyVal.amount)}
-        </p>
-      )}
+      {money && <p className="mt-0.5 text-xs text-muted-foreground">{format.money(money)}</p>}
     </div>
   );
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────
 
-function getDisplayName(record: RecordRow, nameAttr?: AttributeDef): string {
-  if (!nameAttr) return "Unnamed";
+function getDisplayName(record: RecordRow, fallback: string, nameAttr?: AttributeDef): string {
+  if (!nameAttr) return fallback;
   const val = record.values[nameAttr.slug];
-  if (!val) return "Unnamed";
+  if (!val) return fallback;
   if (nameAttr.type === "personal_name") {
-    return extractPersonalName(val) || "Unnamed";
+    return extractPersonalName(val) || fallback;
   }
   return String(val);
 }
 
-function formatCardValue(val: unknown, type: AttributeType): string {
+function CardTimestamp({ value }: { value: unknown }) {
+  const format = useFormatter();
+  const timeZone = useBrowserTimeZone();
+  return formatTimestamp(format, value, timeZone);
+}
+
+function formatCardValue(val: unknown, type: AttributeType, format: ReturnType<typeof useRecordFormats>): string {
   if (val == null) return "—";
   if (type === "personal_name") {
     return extractPersonalName(val) || "—";
   }
   if (type === "date") {
-    return new Date(val as string).toLocaleDateString();
+    return format.date(val);
+  }
+  if ((type === "number" || type === "rating") && typeof val === "number") {
+    return format.number(val);
   }
   if (Array.isArray(val)) {
     return val.filter(Boolean).join(", ");

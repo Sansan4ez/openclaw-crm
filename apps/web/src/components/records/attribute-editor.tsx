@@ -5,6 +5,7 @@ import type { AttributeType } from "@openclaw-crm/shared";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { Check, Star, Building2 } from "lucide-react";
+import { useTranslations } from "next-intl";
 
 interface AttributeEditorProps {
   type: AttributeType;
@@ -189,11 +190,13 @@ function RatingEditor({ value, onSave, onCancel }: {
   onSave: (v: unknown) => void;
   onCancel: () => void;
 }) {
+  const t = useTranslations("records");
   return (
     <div className="flex items-center gap-0.5" onMouseLeave={onCancel}>
       {Array.from({ length: 5 }, (_, i) => (
         <button
           key={i}
+          aria-label={t("rate", { value: i + 1 })}
           onClick={() => onSave(i + 1)}
           className="hover:scale-110 transition-transform"
         >
@@ -283,6 +286,7 @@ function PersonalNameEditor({ value, onSave, onCancel }: {
   onSave: (v: unknown) => void;
   onCancel: () => void;
 }) {
+  const t = useTranslations("records");
   const [first, setFirst] = useState(value?.firstName ?? "");
   const [last, setLast] = useState(value?.lastName ?? "");
   const firstRef = useRef<HTMLInputElement>(null);
@@ -304,7 +308,7 @@ function PersonalNameEditor({ value, onSave, onCancel }: {
         ref={firstRef}
         value={first}
         onChange={(e) => setFirst(e.target.value)}
-        placeholder="First"
+        placeholder={t("firstName")}
         onKeyDown={(e) => {
           if (e.key === "Enter") save();
           if (e.key === "Escape") onCancel();
@@ -314,7 +318,7 @@ function PersonalNameEditor({ value, onSave, onCancel }: {
       <Input
         value={last}
         onChange={(e) => setLast(e.target.value)}
-        placeholder="Last"
+        placeholder={t("lastName")}
         onBlur={save}
         onKeyDown={(e) => {
           if (e.key === "Enter") save();
@@ -337,6 +341,8 @@ function RecordReferenceEditor({ value, onSave, onCancel }: {
   onSave: (v: unknown) => void;
   onCancel: () => void;
 }) {
+  const t = useTranslations("records");
+  const common = useTranslations("common");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<
     { recordId: string; displayName: string; objectSlug: string; objectName: string }[]
@@ -410,16 +416,17 @@ function RecordReferenceEditor({ value, onSave, onCancel }: {
           onKeyDown={(e) => {
             if (e.key === "Escape") onCancel();
           }}
-          placeholder="Search records..."
+          aria-label={t("searchRecords")}
+          placeholder={t("searchRecords")}
           className="h-7 text-sm"
         />
       </div>
       <div className="max-h-48 overflow-auto p-1">
         {loading && results.length === 0 && (
-          <p className="text-xs text-muted-foreground text-center py-3">Loading...</p>
+          <p className="text-xs text-muted-foreground text-center py-3">{common("loading")}</p>
         )}
         {!loading && results.length === 0 && (
-          <p className="text-xs text-muted-foreground text-center py-3">No records found</p>
+          <p className="text-xs text-muted-foreground text-center py-3">{t("notFound")}</p>
         )}
         {/* Clear option */}
         {value && (
@@ -427,8 +434,7 @@ function RecordReferenceEditor({ value, onSave, onCancel }: {
             onClick={() => onSave(null)}
             className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent mb-0.5"
           >
-            Clear
-          </button>
+            {common("clear")}          </button>
         )}
         {results.map((rec) => (
           <button

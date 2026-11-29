@@ -1,0 +1,33 @@
+name: CRM localization
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  localization:
+    runs-on: ubuntu-latest
+    env:
+      BASE_URL: http://localhost:55311
+      NEXT_PUBLIC_APP_URL: http://localhost:55311
+      BETTER_AUTH_URL: http://localhost:55311
+      BETTER_AUTH_SECRET: localization-ci-only-not-a-production-secret
+      DATABASE_URL: postgresql://postgres:unused@127.0.0.1:1/localization
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable && pnpm install --frozen-lockfile
+      - name: Validate message catalogs and locale helpers
+        run: pnpm --filter @openclaw-crm/web test:i18n
+      - run: pnpm --filter @openclaw-crm/web exec playwright install --with-deps chromium
+      - name: Verify SSR, switching language, and the CRM browser workflow
+        run: |
+          pnpm --filter @openclaw-crm/web exec next dev --turbopack --hostname localhost --port 55311 > "$RUNNER_TEMP/next-localization.log" 2>&1 &
+          trap 'tail -n 80 "$RUNNER_TEMP/next-localization.log"' EXIT
+          for _ in $(seq 1 60); do
+            if curl --fail --silent --max-time 10 -o /dev/null "$BASE_URL/login"; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --max-time 10 -o /dev/null "$BASE_URL/login"
+          pnpm --filter @openclaw-crm/web exec playwright test localization.spec.ts --reporter=line

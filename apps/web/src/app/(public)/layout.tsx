@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { ThemeProvider } from "@/components/theme-provider";
 import { baseUrl } from "@/lib/base-url";
-import "./globals.css";
+import "../globals.css";
 
 export const metadata: Metadata = {
   title: {
