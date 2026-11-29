@@ -15,11 +15,13 @@ export function crmOrigin(value: string): URL {
   return url;
 }
 
+export type CrmMethod = "GET" | "POST" | "PATCH" | "DELETE";
+
 export function makeCrmClient(baseUrl: string) {
   const base = crmOrigin(baseUrl);
   return async function call<T>(
     authorization: string,
-    method: "GET" | "POST" | "PATCH",
+    method: CrmMethod,
     path: string,
     schema: z.ZodType<T>,
     body?: object,
