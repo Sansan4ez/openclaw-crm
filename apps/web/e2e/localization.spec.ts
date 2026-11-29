@@ -796,3 +796,175 @@ test("login errors use localized messages rather than provider details", async (
   await submit.click();
   await expect(alert).toHaveText("Не удалось войти. Попробуйте ещё раз.");
 });
+
+for (const locale of ["en", "ru"] as const) {
+  test(`RFC-0003 phase 4: chat (${locale})`, async ({ page, context, baseURL }) => {
+    test.setTimeout(90_000);
+    await context.addCookies([
+      { name: "crm_locale", value: locale, url: baseURL! },
+      { name: "better-auth.session_token", value: "localization-fixture", url: baseURL! },
+      { name: "active-workspace-id", value: "workspace-1", url: baseURL! },
+    ]);
+    await page.setViewportSize({ width: 375, height: 812 });
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    const createdAt = "2026-07-14T20:00:00.000Z";
+    const conversation = { id: "conv-1", title: "История & Co", updatedAt: createdAt };
+    const pending = { messageId: "assistant-2", toolCallId: "call-2", name: "create_task", arguments: { content: "Позвонить Alice & Co", deadline: "2026-08-01" } };
+    const prompt = "Проверь CRM & report back";
+    const reply = "Original model response / Ответ";
+    const rawError = "RAW_PROVIDER_CHAT_ERROR";
+    const history = [
+      { id: "user-1", role: "user", content: "Original question / Вопрос", createdAt },
+      { id: "assistant-1", role: "assistant", content: "Saved answer / Ответ", createdAt, metadata: {
+        pendingToolCalls: [{ id: "obsolete", name: "legacy_action", arguments: '{"value":"Как сохранено"}', status: "expired" }],
+      } },
+      { id: "tool-1", role: "tool", toolName: "list_records", content: '[{"name":"Alpha"},{"name":"Бета"}]', createdAt },
+    ];
+    let messages: object[] = history;
+    let pendingToolCalls: object[] = [];
+    let showConversation = false;
+    let historyReads = 0;
+    const sends: unknown[] = [];
+    const decisions: unknown[] = [];
+    let releaseCompletion!: () => void;
+    let releaseHistory!: () => void;
+    let releaseDecision!: () => void;
+    const completionGate = new Promise<void>((resolve) => { releaseCompletion = resolve; });
+    const historyGate = new Promise<void>((resolve) => { releaseHistory = resolve; });
+    const decisionGate = new Promise<void>((resolve) => { releaseDecision = resolve; });
+
+    await page.route("**/api/**", async (route) => {
+      const { pathname: path } = new URL(route.request().url());
+      const data = (value: unknown) => route.fulfill({ json: { data: value } });
+      if (path === "/api/auth/get-session") return route.fulfill({ json: session });
+      if (path === "/api/v1/workspaces") return data(workspaces);
+      if (path === "/api/v1/workspace") return data(workspaces[0]);
+      if (path === "/api/v1/chat/conversations") {
+        if (route.request().method() === "POST") {
+          showConversation = true;
+          return data(conversation);
+        }
+        return data(showConversation ? [conversation] : []);
+      }
+      if (path === `/api/v1/chat/conversations/${conversation.id}`) {
+        historyReads++;
+        if (historyReads === 2) await historyGate;
+        return data({ ...conversation, messages, pendingToolCalls });
+      }
+      if (path === "/api/v1/chat/completions") {
+        sends.push(route.request().postDataJSON());
+        if (sends.length > 1) return route.fulfill({ status: 502, json: { error: { code: "PROVIDER_ERROR", message: rawError } } });
+        await completionGate;
+        messages = [...history, { id: "user-2", role: "user", content: prompt, createdAt }, { id: pending.messageId, role: "assistant", content: reply, createdAt }];
+        pendingToolCalls = [pending];
+        return route.fulfill({ contentType: "text/event-stream", body: [
+          `data: ${JSON.stringify({ type: "tool_executing", name: "list_records" })}\n\n`,
+          `data: ${JSON.stringify({ type: "token", content: reply })}\n\n`,
+          "data: [DONE]\n\n",
+        ].join("") });
+      }
+      if (path === "/api/v1/chat/tool-confirm") {
+        decisions.push(route.request().postDataJSON());
+        await decisionGate;
+        pendingToolCalls = [];
+        return data({ result: {} });
+      }
+      return data([]);
+    });
+
+    let currentLocale: "en" | "ru" = locale;
+    const text = (en: string, ru: string) => currentLocale === "en" ? en : ru;
+    const switchLanguage = async () => {
+      const control = page.getByRole("combobox", { name: text("Interface language", "Язык интерфейса") });
+      currentLocale = currentLocale === "en" ? "ru" : "en";
+      await control.selectOption(currentLocale);
+      await expect(page.locator("html")).toHaveAttribute("lang", currentLocale);
+      await expect(page).toHaveURL(/\/chat$/);
+    };
+    const composer = () => page.getByRole("textbox", { name: text("Message", "Сообщение") });
+    const button = (en: string, ru: string) => page.getByRole("button", { name: text(en, ru), exact: true });
+    const assertHistory = async () => {
+      await expect(page.getByText("Saved answer / Ответ", { exact: true })).toBeVisible();
+      await expect(page.getByText("Original question / Вопрос", { exact: true })).toBeVisible();
+      await expect(page.getByText("legacy_action", { exact: true })).toBeVisible();
+      await expect(page.getByText(text("Expired", "Срок истёк"), { exact: true })).toBeVisible();
+      await expect(page.getByText(text("2 results returned", "Получено 2 результата"), { exact: true })).toBeVisible();
+    };
+    try {
+      const initialList = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/chat/conversations" && response.request().method() === "GET");
+      await page.goto("/chat");
+      await initialList;
+      await expect(page.getByText(text("No conversations yet", "Диалогов пока нет"))).toBeVisible();
+      await expect(page.getByText(text("How can I help you?", "Чем могу помочь?"))).toBeVisible();
+      await button("New chat", "Новый чат").press("Enter");
+      // Reopen the saved conversation through the actual sidebar.
+      await expect(page.getByRole("button", { name: conversation.title, exact: true })).toBeVisible();
+      await page.goto("/chat");
+      await page.getByRole("button", { name: conversation.title, exact: true }).press("Enter");
+      await assertHistory();
+      await expect(button("Approve", "Подтвердить")).toHaveCount(0);
+      await expect(button("Reject", "Отклонить")).toHaveCount(0);
+
+      await composer().fill(prompt);
+      await composer().press("Enter");
+      await expect.poll(() => sends.length).toBe(1);
+      await expect(page.getByText(text("Waiting for a response…", "Ожидание ответа…"))).toBeVisible();
+      await switchLanguage();
+      await assertHistory();
+      await expect(page.getByText(text("Waiting for a response…", "Ожидание ответа…"))).toBeVisible();
+      await expect(composer()).toBeDisabled();
+      expect(historyReads).toBe(1);
+      expect(sends).toEqual([{ conversationId: conversation.id, message: prompt }]);
+
+      releaseCompletion();
+      await expect(page.getByText(reply, { exact: true })).toBeVisible();
+      await expect(page.getByText(text("Running List records…", "Выполняется действие: Список записей…"))).toBeVisible();
+      await switchLanguage();
+      await expect(page.getByText(reply, { exact: true })).toBeVisible();
+      await expect(page.getByText(text("Running List records…", "Выполняется действие: Список записей…"))).toBeVisible();
+      releaseHistory();
+
+      const args = page.getByText(JSON.stringify(pending.arguments, null, 2), { exact: true });
+      await expect(args).toBeVisible();
+      await expect(page.getByText(text("Create task", "Создать задачу"), { exact: true })).toBeVisible();
+      await expect(button("Approve", "Подтвердить")).toBeEnabled();
+      await switchLanguage();
+      await assertHistory();
+      await expect(args).toBeVisible();
+      await expect(page.getByText(text("Create task", "Создать задачу"), { exact: true })).toBeVisible();
+      await expect(button("Approve", "Подтвердить")).toHaveCount(1);
+      await expect(button("Reject", "Отклонить")).toHaveCount(1);
+      expect(decisions).toEqual([]);
+      const approved = locale === "en";
+      await (approved ? button("Approve", "Подтвердить") : button("Reject", "Отклонить")).press("Enter");
+      await expect.poll(() => decisions.length).toBe(1);
+      await switchLanguage();
+      await expect(args).toBeVisible();
+      await expect(button("Approve", "Подтвердить")).toBeDisabled();
+      await expect(button("Reject", "Отклонить")).toBeDisabled();
+      releaseDecision();
+      await expect(composer()).toBeEnabled();
+      await assertHistory();
+      await expect(button("Approve", "Подтвердить")).toHaveCount(0);
+      await expect(button("Reject", "Отклонить")).toHaveCount(0);
+      expect(decisions).toEqual([{ conversationId: conversation.id, messageId: pending.messageId, toolCallId: pending.toolCallId, approved }]);
+      expect(sends).toHaveLength(1);
+
+      await composer().fill("Another question");
+      await button("Send message", "Отправить сообщение").press("Enter");
+      await expect(page.getByRole("alert").filter({ hasText: text("Could not get a response. Try again.", "Не удалось получить ответ. Попробуйте ещё раз.") })).toBeVisible();
+      await switchLanguage();
+      await expect(page.getByRole("alert").filter({ hasText: text("Could not get a response. Try again.", "Не удалось получить ответ. Попробуйте ещё раз.") })).toBeVisible();
+      await expect(page.getByText(rawError)).toHaveCount(0);
+      expect(sends).toHaveLength(2);
+      expect(decisions).toHaveLength(1);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      releaseCompletion();
+      releaseHistory();
+      releaseDecision();
+    }
+  });
+}

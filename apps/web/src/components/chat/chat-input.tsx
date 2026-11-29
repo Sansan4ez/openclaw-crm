@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useEffect, KeyboardEvent } from "react";
+import { useTranslations } from "next-intl";
 import { Send, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -13,6 +14,7 @@ interface ChatInputProps {
 }
 
 export function ChatInput({ value, onChange, onSend, disabled, streaming }: ChatInputProps) {
+  const t = useTranslations("chat");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -39,12 +41,14 @@ export function ChatInput({ value, onChange, onSend, disabled, streaming }: Chat
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask about your CRM data..."
+          aria-label={t("message")}
+          placeholder={t("placeholder")}
           disabled={disabled}
           rows={1}
-          className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          className="min-w-0 flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         />
         <Button
+          aria-label={t("send")}
           onClick={onSend}
           disabled={disabled || !value.trim()}
           size="icon"

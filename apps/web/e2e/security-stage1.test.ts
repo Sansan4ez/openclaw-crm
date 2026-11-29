@@ -4,15 +4,18 @@ import { createHash, randomUUID } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { NextIntlClientProvider } from "next-intl";
+import en from "@/i18n/messages/en.json";
 import { MessageList } from "@/components/chat/message-list";
 
 test("chat renders stored and streaming markup as text alongside bold and code", () => {
   const content = "<em>literal</em> **bold** `sample`\n```txt\n<em>code</em>\n```";
-  const html = renderToStaticMarkup(createElement(MessageList, {
+  const list = createElement(MessageList, {
     messages: ["user", "assistant"].map((role, i) => ({ id: String(i), role: role as "user" | "assistant", content, createdAt: new Date().toISOString() })),
     streamingContent: content, isStreaming: true, pendingToolCall: null, confirmLoading: false,
     onApprove() {}, onReject() {},
-  }));
+  });
+  const html = renderToStaticMarkup(createElement(NextIntlClientProvider, { locale: "en", messages: en, timeZone: "UTC" }, list));
   assert.equal((html.match(/&lt;em&gt;literal&lt;\/em&gt;/g) || []).length, 3);
   assert.equal((html.match(/<strong>bold<\/strong>/g) || []).length, 3);
   assert.equal((html.match(/<code[^>]*>sample<\/code>/g) || []).length, 3);
