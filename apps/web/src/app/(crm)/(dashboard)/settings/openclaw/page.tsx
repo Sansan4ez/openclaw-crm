@@ -1,12 +1,14 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
+import { useTranslations } from "next-intl";
+import { SettingsErrorAlert, SettingsLoading, type SettingsError } from "@/components/settings/settings-feedback";
+import { requireOk, uiErrorKey } from "@/i18n/ui-request";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import {
-  Loader2,
   Copy,
   Check,
   Download,
@@ -26,6 +28,9 @@ interface ApiKey {
 }
 
 export default function OpenClawPage() {
+  const t = useTranslations("settings");
+  const [loadError, setLoadError] = useState<SettingsError | null>(null);
+  const [copyError, setCopyError] = useState<SettingsError | null>(null);
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedKeyId, setSelectedKeyId] = useState<string>("");
@@ -44,15 +49,15 @@ export default function OpenClawPage() {
     async function fetchKeys() {
       setLoading(true);
       try {
-        const res = await fetch("/api/v1/api-keys");
-        if (res.ok) {
-          const data = await res.json();
-          const keys = data.data?.api_keys ?? [];
-          setApiKeys(keys);
-          if (keys.length > 0) {
-            setSelectedKeyId(keys[0].id);
-          }
+        const res = await requireOk(await fetch("/api/v1/api-keys"));
+        const data = await res.json();
+        const keys = data.data?.api_keys ?? [];
+        setApiKeys(keys);
+        if (keys.length > 0) {
+          setSelectedKeyId(keys[0].id);
         }
+      } catch (error) {
+        setLoadError(uiErrorKey(error, "loadKeys"));
       } finally {
         setLoading(false);
       }
@@ -359,10 +364,15 @@ When creating or updating records, use these value formats:
 
   const installCmd = `mkdir -p ~/.openclaw/skills/openclaw && cp SKILL.md ~/.openclaw/skills/openclaw/SKILL.md`;
 
-  function handleCopy(text: string, key: "skill" | "config" | "install") {
-    navigator.clipboard.writeText(text);
-    setCopied(key);
-    setTimeout(() => setCopied(null), 2000);
+  async function handleCopy(text: string, key: "skill" | "config" | "install") {
+    setCopyError(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      setTimeout(() => setCopied((current) => current === key ? null : current), 2000);
+    } catch {
+      setCopyError("copy");
+    }
   }
 
   function handleDownload() {
@@ -375,32 +385,32 @@ When creating or updating records, use these value formats:
     URL.revokeObjectURL(url);
   }
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  if (loading) return <SettingsLoading />;
+
+  const settingsLink = (text: React.ReactNode) => (
+    <a href="/settings/api-keys" className="underline hover:text-foreground">{text}</a>
+  );
+  const configFile = (name: string) => (
+    <code className="break-all rounded bg-muted px-1 py-0.5 text-xs">{name}</code>
+  );
+  const copyLabel = (key: "skill" | "config" | "install") => copied === key ? t("copied") : t("copy");
 
   return (
     <div className="max-w-3xl">
       <div className="mb-6">
-        <h1 className="text-xl font-semibold">OpenClaw Integration</h1>
+        <h1 className="text-xl font-semibold">{t("openclaw.title")}</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Generate a skill file to connect your OpenClaw CRM instance with{" "}
-          <a
-            href="https://openclaw.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline hover:text-foreground inline-flex items-center gap-1"
-          >
-            OpenClaw
-            <ExternalLink className="h-3 w-3" />
-          </a>
-          . This lets OpenClaw agents interact with your CRM data.
+          {t.rich("openclaw.description", {
+            link: (text) => (
+              <a href="https://openclaw.com" target="_blank" rel="noopener noreferrer"
+                className="underline hover:text-foreground inline-flex items-center gap-1">
+                {text}<ExternalLink aria-hidden="true" className="h-3 w-3" />
+              </a>
+            ),
+          })}
         </p>
       </div>
+      <SettingsErrorAlert error={copyError} onDismiss={() => setCopyError(null)} />
 
       {/* Step 1: Configuration */}
       <div className="space-y-6">
@@ -409,12 +419,12 @@ When creating or updating records, use these value formats:
             <Badge variant="secondary" className="text-xs font-mono">
               1
             </Badge>
-            <h2 className="font-medium">Configure</h2>
+            <h2 className="font-medium">{t("openclaw.configure")}</h2>
           </div>
 
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <Label htmlFor="instance-url">Instance URL</Label>
+              <Label htmlFor="instance-url">{t("openclaw.url")}</Label>
               <Input
                 id="instance-url"
                 value={instanceUrl}
@@ -422,13 +432,13 @@ When creating or updating records, use these value formats:
                 placeholder="https://your-crm.example.com"
               />
               <p className="text-xs text-muted-foreground">
-                The URL where your OpenClaw CRM instance is accessible.
+                {t("openclaw.urlHint")}
               </p>
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="api-key">API Key</Label>
-              {apiKeys.length > 0 ? (
+              <Label htmlFor={apiKeys.length > 0 ? "api-key" : undefined}>{t("keys.key")}</Label>
+              {loadError ? <SettingsErrorAlert error={loadError} /> : apiKeys.length > 0 ? (
                 <select
                   id="api-key"
                   value={selectedKeyId}
@@ -443,25 +453,11 @@ When creating or updating records, use these value formats:
                 </select>
               ) : (
                 <div className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
-                  No API keys found.{" "}
-                  <a
-                    href="/settings/api-keys"
-                    className="underline hover:text-foreground"
-                  >
-                    Create one first
-                  </a>{" "}
-                  to use with OpenClaw.
+                  {t.rich("openclaw.noKeys", { link: settingsLink })}
                 </div>
               )}
               <p className="text-xs text-muted-foreground">
-                The API key OpenClaw will use to authenticate. Create keys in{" "}
-                <a
-                  href="/settings/api-keys"
-                  className="underline hover:text-foreground"
-                >
-                  Settings &gt; API Keys
-                </a>
-                .
+                {t.rich("openclaw.keyHint", { link: settingsLink, section: t("keys.title") })}
               </p>
             </div>
           </div>
@@ -469,12 +465,12 @@ When creating or updating records, use these value formats:
 
         {/* Step 2: Skill File */}
         <section className="rounded-lg border p-4 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="secondary" className="text-xs font-mono">
                 2
               </Badge>
-              <h2 className="font-medium">Skill File</h2>
+              <h2 className="font-medium">{t("openclaw.skill")}</h2>
             </div>
             <div className="flex items-center gap-2">
               <Button
@@ -487,11 +483,11 @@ When creating or updating records, use these value formats:
                 ) : (
                   <Copy className="mr-1 h-3.5 w-3.5" />
                 )}
-                {copied === "skill" ? "Copied" : "Copy"}
+                {copyLabel("skill")}
               </Button>
               <Button variant="outline" size="sm" onClick={handleDownload}>
                 <Download className="mr-1 h-3.5 w-3.5" />
-                Download
+                {t("openclaw.download")}
               </Button>
             </div>
           </div>
@@ -509,12 +505,12 @@ When creating or updating records, use these value formats:
 
         {/* Step 3: OpenClaw Config */}
         <section className="rounded-lg border p-4 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="secondary" className="text-xs font-mono">
                 3
               </Badge>
-              <h2 className="font-medium">OpenClaw Config</h2>
+              <h2 className="font-medium">{t("openclaw.config")}</h2>
             </div>
             <Button
               variant="outline"
@@ -526,13 +522,14 @@ When creating or updating records, use these value formats:
               ) : (
                 <Copy className="mr-1 h-3.5 w-3.5" />
               )}
-              {copied === "config" ? "Copied" : "Copy"}
+              {copyLabel("config")}
             </Button>
           </div>
 
           <p className="text-sm text-muted-foreground">
-            Add this to your <code className="text-xs bg-muted px-1 py-0.5 rounded">openclaw.json</code> or <code className="text-xs bg-muted px-1 py-0.5 rounded">moltbot.json</code> config file.
-            Replace the API key placeholder with your actual key.
+            {t.rich("openclaw.configHint", {
+              openclaw: () => configFile("openclaw.json"), moltbot: () => configFile("moltbot.json"),
+            })}
           </p>
 
           <div className="relative">
@@ -548,12 +545,12 @@ When creating or updating records, use these value formats:
 
         {/* Step 4: Install */}
         <section className="rounded-lg border p-4 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="secondary" className="text-xs font-mono">
                 4
               </Badge>
-              <h2 className="font-medium">Install</h2>
+              <h2 className="font-medium">{t("openclaw.install")}</h2>
             </div>
             <Button
               variant="outline"
@@ -565,18 +562,18 @@ When creating or updating records, use these value formats:
               ) : (
                 <Copy className="mr-1 h-3.5 w-3.5" />
               )}
-              {copied === "install" ? "Copied" : "Copy"}
+              {copyLabel("install")}
             </Button>
           </div>
 
           <p className="text-sm text-muted-foreground">
-            After downloading the SKILL.md, install it to your OpenClaw skills directory:
+            {t("openclaw.installHint", { file: "SKILL.md" })}
           </p>
 
           <div className="relative">
             <div className="absolute top-2 left-3 flex items-center gap-1.5 text-xs text-muted-foreground">
               <Terminal className="h-3 w-3" />
-              Terminal
+              {t("openclaw.terminal")}
             </div>
             <pre className="rounded-md bg-muted p-3 pt-8 overflow-x-auto text-xs leading-relaxed">
               <code>{installCmd}</code>
@@ -585,14 +582,14 @@ When creating or updating records, use these value formats:
 
           <div className="rounded-md border border-blue-500/20 bg-blue-500/5 p-3 text-sm space-y-2">
             <p className="font-medium text-blue-600 dark:text-blue-400">
-              Quick start:
+              {t("openclaw.quickStart")}
             </p>
             <ol className="list-decimal pl-5 space-y-1 text-muted-foreground text-xs">
-              <li>Download the SKILL.md file above</li>
-              <li>Place it at <code className="bg-muted px-1 py-0.5 rounded">~/.openclaw/skills/openclaw/SKILL.md</code></li>
-              <li>Add the config snippet to your <code className="bg-muted px-1 py-0.5 rounded">openclaw.json</code></li>
-              <li>Set your actual API key in the config (from Settings &gt; API Keys)</li>
-              <li>Restart OpenClaw — the agent can now interact with your CRM</li>
+              <li>{t("openclaw.stepDownload", { file: "SKILL.md" })}</li>
+              <li>{t.rich("openclaw.stepPlace", { path: () => configFile("~/.openclaw/skills/openclaw/SKILL.md") })}</li>
+              <li>{t.rich("openclaw.stepConfig", { file: () => configFile("openclaw.json") })}</li>
+              <li>{t.rich("openclaw.stepKey", { link: settingsLink, section: t("keys.title") })}</li>
+              <li>{t("openclaw.stepRestart")}</li>
             </ol>
           </div>
         </section>

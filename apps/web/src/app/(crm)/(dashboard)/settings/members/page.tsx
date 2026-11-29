@@ -2,12 +2,15 @@
 
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { Loader2, UserPlus, Trash2, Shield, User } from "lucide-react";
+import { Loader2, UserPlus, Trash2 } from "lucide-react";
+import { useTranslations } from "next-intl";
+import { SettingsErrorAlert, SettingsLoading, useSettingsDate, type SettingsError } from "@/components/settings/settings-feedback";
+import { requireOk, uiErrorKey } from "@/i18n/ui-request";
 
 interface Member {
   id: string;
   userId: string;
-  role: "admin" | "member";
+  role: string;
   createdAt: string;
   userName: string;
   userEmail: string;
@@ -15,21 +18,26 @@ interface Member {
 }
 
 export default function MembersPage() {
+  const t = useTranslations("settings");
+  const roles = useTranslations("workspace.roles");
+  const date = useSettingsDate();
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
   const [email, setEmail] = useState("");
   const [addRole, setAddRole] = useState<"admin" | "member">("member");
   const [adding, setAdding] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<SettingsError | null>(null);
+  const [loadError, setLoadError] = useState<SettingsError | null>(null);
 
   async function fetchMembers() {
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetch("/api/v1/workspace-members");
-      if (res.ok) {
-        const data = await res.json();
-        setMembers(data.data ?? []);
-      }
+      const res = await requireOk(await fetch("/api/v1/workspace-members"));
+      const data = await res.json();
+      setMembers(data.data ?? []);
+    } catch (error) {
+      setLoadError(uiErrorKey(error, "loadMembers"));
     } finally {
       setLoading(false);
     }
@@ -43,62 +51,59 @@ export default function MembersPage() {
     e.preventDefault();
     if (!email.trim()) return;
     setAdding(true);
-    setError("");
+    setError(null);
     try {
       const res = await fetch("/api/v1/workspace-members", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim(), role: addRole }),
       });
-      if (res.ok) {
-        setEmail("");
-        fetchMembers();
-      } else {
-        const data = await res.json();
-        setError(data.error?.message ?? "Failed to add member");
-      }
+      await requireOk(res);
+      setEmail("");
+      fetchMembers();
+    } catch (error) {
+      setError(uiErrorKey(error, "addMember"));
     } finally {
       setAdding(false);
     }
   }
 
   async function handleRoleChange(memberId: string, role: "admin" | "member") {
-    const res = await fetch(`/api/v1/workspace-members/${memberId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role }),
-    });
-    if (res.ok) {
+    setError(null);
+    try {
+      await requireOk(await fetch(`/api/v1/workspace-members/${memberId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      }));
       setMembers((prev) =>
         prev.map((m) => (m.id === memberId ? { ...m, role } : m))
       );
-    } else {
-      const data = await res.json();
-      setError(data.error?.message ?? "Failed to change role");
+    } catch (error) {
+      setError(uiErrorKey(error, "changeRole"));
     }
   }
 
-  async function handleRemove(memberId: string) {
-    const res = await fetch(`/api/v1/workspace-members/${memberId}`, {
-      method: "DELETE",
-    });
-    if (res.ok) {
-      setMembers((prev) => prev.filter((m) => m.id !== memberId));
-    } else {
-      const data = await res.json();
-      setError(data.error?.message ?? "Failed to remove member");
+  async function handleRemove(member: Member) {
+    setError(null);
+    try {
+      await requireOk(await fetch(`/api/v1/workspace-members/${member.id}`, { method: "DELETE" }));
+      setMembers((prev) => prev.filter((m) => m.id !== member.id));
+    } catch (error) {
+      setError(uiErrorKey(error, "removeMember"));
     }
   }
 
   return (
     <div className="max-w-2xl">
-      <h1 className="text-xl font-semibold mb-6">Members</h1>
+      <h1 className="text-xl font-semibold mb-6">{t("members.title")}</h1>
 
       {/* Add member form */}
-      <form onSubmit={handleAdd} className="flex items-end gap-3 mb-6">
-        <div className="flex-1 space-y-1">
-          <label className="text-sm font-medium">Add Member by Email</label>
+      <form onSubmit={handleAdd} className="mb-6 flex flex-wrap items-end gap-3">
+        <div className="min-w-40 flex-1 space-y-1">
+          <label htmlFor="member-email" className="text-sm font-medium">{t("members.email")}</label>
           <input
+            id="member-email"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -107,12 +112,13 @@ export default function MembersPage() {
           />
         </div>
         <select
+          aria-label={t("members.role")}
           value={addRole}
           onChange={(e) => setAddRole(e.target.value as "admin" | "member")}
           className="rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
         >
-          <option value="member">Member</option>
-          <option value="admin">Admin</option>
+          <option value="member">{roles("member")}</option>
+          <option value="admin">{roles("admin")}</option>
         </select>
         <Button type="submit" disabled={adding || !email.trim()}>
           {adding ? (
@@ -120,36 +126,22 @@ export default function MembersPage() {
           ) : (
             <UserPlus className="mr-1 h-4 w-4" />
           )}
-          Add
+          {t("add")}
         </Button>
       </form>
 
-      {error && (
-        <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-          <button
-            onClick={() => setError("")}
-            className="ml-2 underline hover:no-underline"
-          >
-            dismiss
-          </button>
-        </div>
-      )}
+      <SettingsErrorAlert error={error} onDismiss={() => setError(null)} />
+      <SettingsErrorAlert error={loadError} />
 
-      {/* Members list */}
-      {loading ? (
-        <div className="flex items-center justify-center py-12">
-          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-        </div>
-      ) : (
-        <div className="border rounded-lg overflow-hidden">
+      {loading ? <SettingsLoading /> : !loadError && (
+        <div className="border rounded-lg overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b bg-muted/50">
-                <th className="px-4 py-3 text-left font-medium">User</th>
-                <th className="px-4 py-3 text-left font-medium">Role</th>
-                <th className="px-4 py-3 text-left font-medium">Joined</th>
-                <th className="px-4 py-3 text-right font-medium">Actions</th>
+                <th className="px-4 py-3 text-left font-medium">{t("members.user")}</th>
+                <th className="px-4 py-3 text-left font-medium">{t("members.role")}</th>
+                <th className="px-4 py-3 text-left font-medium">{t("members.joined")}</th>
+                <th className="px-4 py-3 text-right font-medium">{t("actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -170,6 +162,7 @@ export default function MembersPage() {
                   </td>
                   <td className="px-4 py-3">
                     <select
+                      aria-label={t("members.roleFor", { name: member.userName })}
                       value={member.role}
                       onChange={(e) =>
                         handleRoleChange(
@@ -179,18 +172,22 @@ export default function MembersPage() {
                       }
                       className="rounded border border-input bg-background px-2 py-1 text-xs outline-none focus:ring-1 focus:ring-ring"
                     >
-                      <option value="admin">Admin</option>
-                      <option value="member">Member</option>
+                      {member.role !== "admin" && member.role !== "member" && (
+                        <option value={member.role} disabled>{member.role === "owner" ? roles("owner") : member.role}</option>
+                      )}
+                      <option value="admin">{roles("admin")}</option>
+                      <option value="member">{roles("member")}</option>
                     </select>
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">
-                    {new Date(member.createdAt).toLocaleDateString()}
+                    {date(member.createdAt)}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => handleRemove(member.id)}
+                      aria-label={t("members.remove", { name: member.userName })}
+                      onClick={() => handleRemove(member)}
                       className="h-8 w-8 text-muted-foreground hover:text-destructive"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -202,7 +199,7 @@ export default function MembersPage() {
           </table>
           {members.length === 0 && (
             <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-              No members yet
+              {t("members.empty")}
             </div>
           )}
         </div>

@@ -603,6 +603,182 @@ for (const locale of ["en", "ru"] as const) {
   });
 }
 
+for (const locale of ["en", "ru"] as const) {
+  test(`RFC-0003 phase 3: settings (${locale})`, async ({ page, context, baseURL }) => {
+    test.setTimeout(90_000);
+    const text = (en: string, ru: string) => locale === "en" ? en : ru;
+    await context.addCookies([
+      { name: "crm_locale", value: locale, url: baseURL! },
+      { name: "better-auth.session_token", value: "localization-fixture", url: baseURL! },
+      { name: "active-workspace-id", value: "workspace-1", url: baseURL! },
+    ]);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.setViewportSize({ width: 375, height: 812 });
+
+    const createdAt = "2026-07-14T20:00:00.000Z"; // July 15 in Asia/Tokyo
+    const keyName = "Ключ & Co";
+    const secret = "fixture-key-visible-once";
+    const key = { id: "key-1", name: keyName, keyPrefix: "fixture-prefix", createdAt, lastUsedAt: null, expiresAt: null };
+    const model = "openai/gpt-4o";
+    const leaked = "RAW_PROVIDER_DETAIL_DO_NOT_RENDER";
+    const objects = [{ id: "obj-1", slug: "custom", pluralName: "Заказы & Co", isSystem: true }];
+    let workspaceName = "АО Север & Co";
+    let keys: typeof key[] = [];
+    let role = "member";
+    let mayAdminister = true;
+    let rejectAI = true;
+    const writes: { path: string; body: unknown }[] = [];
+
+    await page.route("**/api/**", async (route) => {
+      const { pathname: path } = new URL(route.request().url());
+      const method = route.request().method();
+      const data = (value: unknown) => route.fulfill({ json: { data: value } });
+      const failure = (status: number, code: string) => route.fulfill({ status, json: { error: { code, message: leaked } } });
+      const workspace = () => ({ id: "workspace-1", name: workspaceName, slug: "acme", createdAt });
+      if (path === "/api/auth/get-session") return route.fulfill({ json: session });
+      if (path === "/api/v1/workspaces") return data([{ ...workspaces[0], role: mayAdminister ? "admin" : "member" }]);
+      if (method !== "GET") {
+        const body = route.request().postDataJSON();
+        writes.push({ path, body });
+        if (!mayAdminister) return failure(403, "FORBIDDEN");
+        if (path === "/api/v1/workspace") {
+          workspaceName = body.name;
+          return data(workspace());
+        }
+        if (path === "/api/v1/workspace-members/member-1") {
+          role = body.role;
+          return data({ role });
+        }
+        if (path === "/api/v1/api-keys") {
+          keys = [key];
+          return data({ key: secret });
+        }
+        if (path === "/api/v1/api-keys/key-1") {
+          keys = [];
+          return data({ deleted: true });
+        }
+        if (path === "/api/v1/ai-settings") {
+          if (rejectAI) return failure(400, "BAD_REQUEST");
+          return data({ ...body, hasApiKey: true });
+        }
+        if (path === "/api/v1/ai-settings/test") return data({ success: false, error: leaked });
+      }
+      if (path === "/api/v1/workspace") return data(workspace());
+      if (path === "/api/v1/workspace-members") return data([{ id: "member-1", role, createdAt, userName: "Ирина & Co", userEmail: "irina@example.com" }]);
+      if (path === "/api/v1/objects") return data(objects);
+      if (path === "/api/v1/objects/custom/attributes") return data([{ id: "field-1", title: "Сумма & Co", slug: "amount", type: "currency", isSystem: true }]);
+      if (path === "/api/v1/api-keys") return mayAdminister ? data({ api_keys: keys }) : failure(403, "FORBIDDEN");
+      if (path === "/api/v1/ai-settings") return data({ model: "anthropic/claude-sonnet-4", enabled: true, hasApiKey: true });
+      return data([]);
+    });
+
+    await page.goto("/settings");
+    const scope = page.getByRole("main");
+    const nav = scope.getByRole("navigation", { name: text("Settings", "Настройки") });
+    const go = (name: string) => nav.getByRole("link", { name, exact: true }).click();
+    const workspaceInput = scope.getByLabel(text("Workspace name", "Название пространства"));
+    await expect(workspaceInput).toHaveValue(workspaceName);
+    await expect(scope.getByText(/July 15, 2026|15 июля 2026/)).toBeVisible();
+    await workspaceInput.fill("АО Запад & Co");
+    await scope.getByRole("button", { name: text("Save", "Сохранить"), exact: true }).click();
+    await expect(scope.getByRole("status")).toHaveText(text("Saved", "Сохранено"));
+
+    await go(text("Members", "Участники"));
+    const memberRole = scope.getByLabel(text("Role for Ирина & Co", "Роль пользователя Ирина & Co"));
+    await expect(memberRole.locator("option:checked")).toHaveText(text("Member", "Участник"));
+    await memberRole.selectOption("admin");
+    await expect(memberRole.locator("option:checked")).toHaveText(text("Administrator", "Администратор"));
+
+    await go(text("Objects", "Объекты"));
+    const objectToggle = scope.getByRole("button", { name: /Заказы & Co/ });
+    await expect(objectToggle).toBeVisible();
+    await objectToggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(objectToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(scope.getByText("Сумма & Co", { exact: true })).toBeVisible();
+    await expect(scope.getByRole("cell", { name: text("Currency", "Валюта"), exact: true })).toBeVisible();
+
+    await go(text("API keys", "Ключи API"));
+    await expect(scope.getByText(text("No API keys yet. Create one to get started.", "Ключей API пока нет. Создайте первый ключ."))).toBeVisible();
+    const createKey = text("Create API key", "Создать ключ API");
+    await scope.getByRole("button", { name: createKey }).click();
+    const create = page.getByRole("dialog", { name: createKey });
+    await create.getByLabel(text("Name", "Название"), { exact: true }).fill(keyName);
+    await create.getByRole("checkbox", { name: text("Read CRM data", "Чтение данных CRM") }).check();
+    await create.getByRole("button", { name: text("Create", "Создать"), exact: true }).click();
+    const reveal = page.getByRole("dialog", { name: text("API key created", "Ключ API создан") });
+    await expect(reveal.getByText(secret)).toBeVisible();
+    await expect(reveal.getByText("Authorization: Bearer <key>")).toBeVisible();
+    await reveal.getByRole("button", { name: text("Done", "Готово") }).click();
+    await expect(page.getByText(secret, { exact: true })).toHaveCount(0);
+    const revoke = text("Revoke API key", "Отозвать ключ API");
+    await scope.getByRole("button", { name: `${revoke} ${text("“", "«")}${keyName}${text("”", "»")}` }).click();
+    const confirmation = page.getByRole("dialog", { name: revoke });
+    await expect(confirmation.getByText(locale === "en" ? /cannot be undone/ : /нельзя отменить/)).toBeVisible();
+    await confirmation.getByRole("button", { name: text("Close", "Закрыть"), exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(confirmation).toBeHidden();
+    await expect(scope.getByText(keyName, { exact: true })).toBeVisible();
+
+    await go(text("AI agent", "ИИ-агент"));
+    await expect(scope.getByText(/OpenRouter/)).toBeVisible();
+    const modelInput = scope.getByLabel(text("Model", "Модель"));
+    await modelInput.selectOption(model);
+    const save = scope.getByRole("button", { name: text("Save", "Сохранить"), exact: true });
+    await save.click();
+    await expect(scope.getByRole("alert")).toContainText(text("Select a valid model", "Выберите допустимую модель"));
+    rejectAI = false;
+    await save.click();
+    await scope.getByRole("button", { name: text("Test connection", "Проверить подключение") }).click();
+    await expect(scope.getByRole("alert")).toContainText(text("Could not connect to the AI provider", "Не удалось подключиться к поставщику ИИ"));
+    await expect(page.getByText(leaked, { exact: false })).toHaveCount(0);
+
+    await go("OpenClaw");
+    const copyFiles = async (language: "en" | "ru") => {
+      const headings = language === "en"
+        ? ["Skill file", "OpenClaw configuration", "Install"]
+        : ["Файл навыка", "Конфигурация OpenClaw", "Установка"];
+      const label = language === "en" ? /^(Copy|Copied)$/ : /^(Копировать|Скопировано)$/;
+      const files: string[] = [];
+      for (const heading of headings) {
+        const section = scope.locator("section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
+        await section.getByRole("button", { name: label }).click();
+        files.push(await page.evaluate(() => navigator.clipboard.readText()));
+      }
+      return files;
+    };
+    await expect(scope.getByRole("heading", { name: text("OpenClaw integration", "Интеграция с OpenClaw") })).toBeVisible();
+    const files = await copyFiles(locale);
+    expect(files).toHaveLength(3);
+    expect(files[0]).toContain("# OpenClaw CRM CRM Skill");
+    expect(JSON.parse(files[1]).skills.openclaw.env).toEqual({ OPENCLAW_API_URL: baseURL, OPENCLAW_API_KEY: "fixture-prefix..." });
+    expect(files[2]).toBe("mkdir -p ~/.openclaw/skills/openclaw && cp SKILL.md ~/.openclaw/skills/openclaw/SKILL.md");
+    expect(await page.locator("body").evaluate((body) => body.scrollWidth)).toBeLessThanOrEqual(375);
+    await page.getByLabel(text("Interface language", "Язык интерфейса")).selectOption(text("ru", "en"));
+    await expect(page.locator("html")).toHaveAttribute("lang", text("ru", "en"));
+    await expect(scope.getByRole("heading", { name: text("Интеграция с OpenClaw", "OpenClaw integration") })).toBeVisible();
+    expect(await copyFiles(locale === "en" ? "ru" : "en")).toEqual(files);
+    expect(writes).toContainEqual({ path: "/api/v1/workspace", body: { name: "АО Запад & Co" } });
+    expect(writes).toContainEqual({ path: "/api/v1/workspace-members/member-1", body: { role: "admin" } });
+    expect(writes).toContainEqual({ path: "/api/v1/api-keys", body: { name: keyName, scopes: ["crm:read"] } });
+    expect(writes.filter(({ path }) => path === "/api/v1/ai-settings").map(({ body }) => body)).toEqual([{ model, enabled: true }, { model, enabled: true }]);
+    expect(writes.some(({ path }) => path === "/api/v1/api-keys/key-1")).toBe(false);
+
+    mayAdminister = false;
+    await page.goto("/settings/api-keys");
+    await expect(scope.getByRole("alert")).toHaveText(text("У вас нет прав на это действие.", "You do not have permission to do this."));
+    await expect(scope.getByText(keyName, { exact: true })).toHaveCount(0);
+    await expect(scope.getByRole("button", { name: /Revoke|Отозвать/ })).toHaveCount(0);
+    await scope.getByRole("button", { name: text("Создать ключ API", "Create API key"), exact: true }).click();
+    const denied = page.getByRole("dialog");
+    await denied.getByLabel(text("Название", "Name"), { exact: true }).fill("denied-key");
+    await denied.getByRole("checkbox", { name: text("Чтение данных CRM", "Read CRM data") }).check();
+    await denied.getByRole("button", { name: text("Создать", "Create"), exact: true }).click();
+    await expect(denied.getByRole("alert")).toHaveText(text("У вас нет прав на это действие.", "You do not have permission to do this."));
+    await expect(page.getByText(secret, { exact: true })).toHaveCount(0);
+  });
+}
+
 test("login errors use localized messages rather than provider details", async ({ page }) => {
   let code = "INVALID_EMAIL_OR_PASSWORD";
   await page.route("**/api/auth/get-session", (route) => route.fulfill({ json: null }));

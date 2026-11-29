@@ -1,6 +1,9 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useTranslations } from "next-intl";
+import { SettingsErrorAlert, SettingsLoading, useSettingsDate, type SettingsError } from "@/components/settings/settings-feedback";
+import { requireOk, uiErrorKey } from "@/i18n/ui-request";
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 
@@ -12,6 +15,11 @@ interface Workspace {
 }
 
 export default function SettingsPage() {
+  const t = useTranslations("settings");
+  const work = useTranslations("work");
+  const workspaceText = useTranslations("workspace");
+  const date = useSettingsDate();
+  const [error, setError] = useState<SettingsError | null>(null);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -19,53 +27,48 @@ export default function SettingsPage() {
 
   useEffect(() => {
     fetch("/api/v1/workspace")
+      .then(requireOk)
       .then((res) => res.json())
       .then((data) => {
-        if (data.data) {
-          setWorkspace(data.data);
-          setName(data.data.name);
-        }
+        setWorkspace(data.data);
+        setName(data.data.name);
       })
-      .catch(() => {});
+      .catch((error) => setError(uiErrorKey(error, "loadWorkspace")));
   }, []);
 
   async function handleSave() {
     setSaving(true);
     setSaved(false);
+    setError(null);
     try {
       const res = await fetch("/api/v1/workspace", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setWorkspace(data.data);
-        setSaved(true);
-        setTimeout(() => setSaved(false), 2000);
-      }
+      const data = await (await requireOk(res)).json();
+      setWorkspace(data.data);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (error) {
+      setError(uiErrorKey(error, "saveWorkspace"));
     } finally {
       setSaving(false);
     }
   }
 
-  if (!workspace) {
-    return (
-      <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
-
   return (
     <div className="max-w-xl">
-      <h1 className="text-xl font-semibold mb-6">General Settings</h1>
+      <h1 className="text-xl font-semibold mb-6">{t("general.title")}</h1>
+      <SettingsErrorAlert error={error} />
+      {!workspace && !error && <SettingsLoading />}
 
-      <div className="space-y-6">
+      {workspace && <div className="space-y-6">
         {/* Workspace Name */}
         <div className="space-y-2">
-          <label className="text-sm font-medium">Workspace Name</label>
+          <label htmlFor="workspace-name" className="text-sm font-medium">{workspaceText("name")}</label>
           <input
+            id="workspace-name"
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -75,22 +78,24 @@ export default function SettingsPage() {
 
         {/* Workspace Slug (read-only) */}
         <div className="space-y-2">
-          <label className="text-sm font-medium">Workspace Slug</label>
+          <label htmlFor="workspace-slug" className="text-sm font-medium">{t("general.slug")}</label>
           <input
+            id="workspace-slug"
             type="text"
             value={workspace.slug}
             disabled
             className="w-full rounded-md border border-input bg-muted px-3 py-2 text-sm text-muted-foreground"
           />
           <p className="text-xs text-muted-foreground">
-            The slug is used in URLs and cannot be changed.
+            {t("general.slugHint")}
           </p>
         </div>
 
         {/* Workspace ID */}
         <div className="space-y-2">
-          <label className="text-sm font-medium">Workspace ID</label>
+          <label htmlFor="workspace-id" className="text-sm font-medium">{t("general.id")}</label>
           <input
+            id="workspace-id"
             type="text"
             value={workspace.id}
             disabled
@@ -100,13 +105,9 @@ export default function SettingsPage() {
 
         {/* Created */}
         <div className="space-y-2">
-          <label className="text-sm font-medium">Created</label>
+          <p className="text-sm font-medium">{t("created")}</p>
           <p className="text-sm text-muted-foreground">
-            {new Date(workspace.createdAt).toLocaleDateString(undefined, {
-              year: "numeric",
-              month: "long",
-              day: "numeric",
-            })}
+            {date(workspace.createdAt, true)}
           </p>
         </div>
 
@@ -117,13 +118,13 @@ export default function SettingsPage() {
             disabled={saving || name === workspace.name}
           >
             {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Save Changes
+            {work("save")}
           </Button>
           {saved && (
-            <span className="text-sm text-green-500">Saved</span>
+            <span role="status" className="text-sm text-green-500">{t("saved")}</span>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

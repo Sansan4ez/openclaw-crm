@@ -12,6 +12,9 @@ import {
   Lock,
 } from "lucide-react";
 import { ATTRIBUTE_TYPES } from "@openclaw-crm/shared";
+import { useTranslations } from "next-intl";
+import { SettingsErrorAlert, SettingsLoading, type SettingsError } from "@/components/settings/settings-feedback";
+import { requireOk, uiErrorKey } from "@/i18n/ui-request";
 
 interface Attribute {
   id: string;
@@ -34,6 +37,9 @@ interface ObjectDef {
 }
 
 export default function ObjectSettingsPage() {
+  const t = useTranslations("settings");
+  const [loadError, setLoadError] = useState<SettingsError | null>(null);
+  const [attrsError, setAttrsError] = useState<{ slug: string; error: SettingsError } | null>(null);
   const [objects, setObjects] = useState<ObjectDef[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedObject, setExpandedObject] = useState<string | null>(null);
@@ -47,15 +53,16 @@ export default function ObjectSettingsPage() {
   const [newAttrTitle, setNewAttrTitle] = useState("");
   const [newAttrType, setNewAttrType] = useState("text");
   const [addingFor, setAddingFor] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<SettingsError | null>(null);
 
   useEffect(() => {
     fetch("/api/v1/objects")
+      .then(requireOk)
       .then((res) => res.json())
       .then((data) => {
         if (data.data) setObjects(data.data);
       })
-      .catch(() => {})
+      .catch((error) => setLoadError(uiErrorKey(error, "loadObjects")))
       .finally(() => setLoading(false));
   }, []);
 
@@ -68,14 +75,15 @@ export default function ObjectSettingsPage() {
 
     if (!objectAttrs[slug]) {
       setLoadingAttrs(slug);
+      setAttrsError(null);
       try {
-        const res = await fetch(`/api/v1/objects/${slug}/attributes`);
-        if (res.ok) {
-          const data = await res.json();
-          setObjectAttrs((prev) => ({ ...prev, [slug]: data.data ?? [] }));
-        }
+        const res = await requireOk(await fetch(`/api/v1/objects/${slug}/attributes`));
+        const data = await res.json();
+        setObjectAttrs((prev) => ({ ...prev, [slug]: data.data ?? [] }));
+      } catch (error) {
+        setAttrsError({ slug, error: uiErrorKey(error, "loadAttributes") });
       } finally {
-        setLoadingAttrs(null);
+        setLoadingAttrs((current) => current === slug ? null : current);
       }
     }
   }
@@ -83,7 +91,7 @@ export default function ObjectSettingsPage() {
   async function handleAddAttribute(objectSlug: string) {
     if (!newAttrSlug.trim() || !newAttrTitle.trim()) return;
     setAddingFor(objectSlug);
-    setError("");
+    setError(null);
 
     try {
       const res = await fetch(`/api/v1/objects/${objectSlug}/attributes`, {
@@ -96,19 +104,16 @@ export default function ObjectSettingsPage() {
         }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        setObjectAttrs((prev) => ({
-          ...prev,
-          [objectSlug]: [...(prev[objectSlug] ?? []), data.data],
-        }));
-        setNewAttrSlug("");
-        setNewAttrTitle("");
-        setNewAttrType("text");
-      } else {
-        const data = await res.json();
-        setError(data.error?.message ?? "Failed to add attribute");
-      }
+      const data = await (await requireOk(res)).json();
+      setObjectAttrs((prev) => ({
+        ...prev,
+        [objectSlug]: [...(prev[objectSlug] ?? []), data.data],
+      }));
+      setNewAttrSlug("");
+      setNewAttrTitle("");
+      setNewAttrType("text");
+    } catch (error) {
+      setError(uiErrorKey(error, "addAttribute"));
     } finally {
       setAddingFor(null);
     }
@@ -118,46 +123,35 @@ export default function ObjectSettingsPage() {
     objectSlug: string,
     attributeId: string
   ) {
-    const res = await fetch(
-      `/api/v1/objects/${objectSlug}/attributes?attributeId=${attributeId}`,
-      { method: "DELETE" }
-    );
-
-    if (res.ok) {
+    setError(null);
+    try {
+      await requireOk(await fetch(
+        `/api/v1/objects/${objectSlug}/attributes?attributeId=${attributeId}`,
+        { method: "DELETE" }
+      ));
       setObjectAttrs((prev) => ({
         ...prev,
         [objectSlug]: (prev[objectSlug] ?? []).filter(
           (a) => a.id !== attributeId
         ),
       }));
-    } else {
-      const data = await res.json();
-      setError(data.error?.message ?? "Failed to delete attribute");
+    } catch (error) {
+      setError(uiErrorKey(error, "deleteAttribute"));
     }
   }
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </div>
-    );
+  function attributeType(type: string) {
+    const knownType = ATTRIBUTE_TYPES.find((value) => value === type);
+    return knownType ? t(`objects.types.${knownType}`) : type;
   }
 
   return (
     <div className="max-w-3xl">
-      <h1 className="text-xl font-semibold mb-6">Objects</h1>
-
-      {error && (
-        <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-          <button
-            onClick={() => setError("")}
-            className="ml-2 underline hover:no-underline"
-          >
-            dismiss
-          </button>
-        </div>
+      <h1 className="text-xl font-semibold mb-6">{t("objects.title")}</h1>
+      <SettingsErrorAlert error={loadError} />
+      <SettingsErrorAlert error={error} onDismiss={() => setError(null)} />
+      {loading ? <SettingsLoading /> : !loadError && objects.length === 0 && (
+        <p className="text-sm text-muted-foreground">{t("objects.empty")}</p>
       )}
 
       <div className="space-y-2">
@@ -173,6 +167,7 @@ export default function ObjectSettingsPage() {
             >
               {/* Object header */}
               <button
+                aria-expanded={isExpanded}
                 onClick={() => toggleObject(obj.slug)}
                 className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-accent/50 transition-colors"
               >
@@ -193,7 +188,7 @@ export default function ObjectSettingsPage() {
                 {obj.isSystem && (
                   <span className="flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
                     <Lock className="h-3 w-3" />
-                    System
+                    {t("objects.system")}
                   </span>
                 )}
               </button>
@@ -201,27 +196,24 @@ export default function ObjectSettingsPage() {
               {/* Expanded: attributes */}
               {isExpanded && (
                 <div className="border-t border-border">
-                  {isLoadingThis ? (
-                    <div className="flex items-center justify-center py-6">
-                      <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                    </div>
-                  ) : (
+                  {isLoadingThis ? <SettingsLoading /> : (
                     <>
-                      {/* Attributes table */}
+                      {attrsError?.slug === obj.slug && <SettingsErrorAlert error={attrsError.error} />}
+                      {objectAttrs[obj.slug] && <div className="overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
                           <tr className="border-b bg-muted/30">
                             <th className="px-4 py-2 text-left font-medium">
-                              Title
+                              {t("objects.fieldName")}
                             </th>
                             <th className="px-4 py-2 text-left font-medium">
-                              Slug
+                              {t("objects.slug")}
                             </th>
                             <th className="px-4 py-2 text-left font-medium">
-                              Type
+                              {t("objects.type")}
                             </th>
                             <th className="px-4 py-2 text-right font-medium">
-                              Actions
+                              {t("actions")}
                             </th>
                           </tr>
                         </thead>
@@ -246,16 +238,17 @@ export default function ObjectSettingsPage() {
                               </td>
                               <td className="px-4 py-2">
                                 <span className="rounded-full bg-muted px-2 py-0.5 text-xs">
-                                  {attr.type}
+                                  {attributeType(attr.type)}
                                 </span>
                               </td>
                               <td className="px-4 py-2 text-right">
                                 {attr.isSystem ? (
-                                  <Lock className="inline h-3.5 w-3.5 text-muted-foreground" />
+                                  <Lock role="img" aria-label={t("objects.system")} className="inline h-3.5 w-3.5 text-muted-foreground" />
                                 ) : (
                                   <Button
                                     variant="ghost"
                                     size="icon"
+                                    aria-label={t("objects.deleteField", { name: attr.title })}
                                     className="h-7 w-7 text-muted-foreground hover:text-destructive"
                                     onClick={() =>
                                       handleDeleteAttribute(obj.slug, attr.id)
@@ -273,18 +266,20 @@ export default function ObjectSettingsPage() {
                                 colSpan={4}
                                 className="px-4 py-4 text-center text-muted-foreground"
                               >
-                                No attributes
+                                {t("objects.emptyFields")}
                               </td>
                             </tr>
                           )}
                         </tbody>
                       </table>
+                      </div>}
 
                       {/* Add attribute form */}
-                      <div className="flex items-end gap-2 border-t border-border px-4 py-3 bg-muted/20">
+                      <div className="flex flex-wrap items-end gap-2 border-t border-border px-4 py-3 bg-muted/20">
                         <div className="space-y-1">
-                          <label className="text-xs font-medium">Title</label>
+                          <label htmlFor="attribute-title" className="text-xs font-medium">{t("objects.fieldName")}</label>
                           <input
+                            id="attribute-title"
                             type="text"
                             value={newAttrTitle}
                             onChange={(e) => {
@@ -296,13 +291,14 @@ export default function ObjectSettingsPage() {
                                   .replace(/^_|_$/g, "")
                               );
                             }}
-                            placeholder="Attribute title"
+                            placeholder={t("objects.fieldPlaceholder")}
                             className="w-40 rounded border border-input bg-background px-2 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="text-xs font-medium">Slug</label>
+                          <label htmlFor="attribute-slug" className="text-xs font-medium">{t("objects.slug")}</label>
                           <input
+                            id="attribute-slug"
                             type="text"
                             value={newAttrSlug}
                             onChange={(e) => setNewAttrSlug(e.target.value)}
@@ -311,15 +307,16 @@ export default function ObjectSettingsPage() {
                           />
                         </div>
                         <div className="space-y-1">
-                          <label className="text-xs font-medium">Type</label>
+                          <label htmlFor="attribute-type" className="text-xs font-medium">{t("objects.type")}</label>
                           <select
+                            id="attribute-type"
                             value={newAttrType}
                             onChange={(e) => setNewAttrType(e.target.value)}
                             className="rounded border border-input bg-background px-2 py-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
                           >
                             {ATTRIBUTE_TYPES.map((t) => (
                               <option key={t} value={t}>
-                                {t}
+                                {attributeType(t)}
                               </option>
                             ))}
                           </select>
@@ -339,7 +336,7 @@ export default function ObjectSettingsPage() {
                           ) : (
                             <Plus className="mr-1 h-3 w-3" />
                           )}
-                          Add
+                          {t("add")}
                         </Button>
                       </div>
                     </>
