@@ -36,6 +36,10 @@ OpenClaw CRM plugs directly into your [OpenClaw Bot](https://openclaw-crm.402box
 
 ## Features
 
+### CRM over MCP
+
+Connect an MCP client to the optional [Streamable HTTP service](apps/mcp/README.md) for search, record reads and writes, object schemas, and workspace rename. It uses the same workspace API keys and permissions as REST.
+
 ### Core CRM
 
 - **People & Companies**: contacts and organizations with 17 attribute types (text, number, currency, date, select, status, rating, email, phone, domain, location, personal name, record references, and more)
