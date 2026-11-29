@@ -7,6 +7,8 @@ import { resolveLocale } from "../src/i18n/locale";
 import { withEnglishFallback } from "../src/i18n/catalog";
 import { parseCalendarDate, readMoney, sumSingleCurrency } from "../src/i18n/record-formats";
 import { validateCatalogs } from "../src/i18n/validate-catalogs";
+import { deadlineForApi, deadlineForPicker } from "../src/i18n/dashboard-formats";
+import { requireOk, uiErrorKey } from "../src/i18n/ui-request";
 
 test("preference uses a supported cookie, weighted language ranges, then English", () => {
   assert.equal(resolveLocale("en", "ru-RU"), "en");
@@ -57,4 +59,31 @@ test("calendar dates retain the stored day and reject invalid dates", () => {
   assert.equal(parseCalendarDate("2026-06-02")?.toISOString(), "2026-06-02T00:00:00.000Z");
   assert.equal(parseCalendarDate("2026-06-02T23:00:00-08:00")?.toISOString(), "2026-06-02T00:00:00.000Z");
   assert.equal(parseCalendarDate("2026-02-30"), null);
+});
+
+test("task deadlines round-trip in zones east and west of UTC", () => {
+  const originalTz = process.env.TZ;
+  try {
+    for (const zone of ["America/Los_Angeles", "Asia/Tokyo", "Pacific/Kiritimati"]) {
+      process.env.TZ = zone;
+      assert.equal(deadlineForApi(new Date(2026, 6, 14)), "2026-07-14", zone);
+      const pickerDay = deadlineForPicker("2026-07-14T00:00:00.000Z");
+      assert.equal(pickerDay?.getDate(), 14, zone);
+      assert.equal(deadlineForApi(pickerDay), "2026-07-14", zone);
+    }
+    assert.equal(deadlineForApi(deadlineForPicker(null)), null);
+  } finally {
+    if (originalTz === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTz;
+  }
+});
+
+test("mutation errors use only allow-listed API codes or the action fallback", async () => {
+  for (const [code, key] of [["BAD_REQUEST", "invalid"], ["NOT_FOUND", "notFound"], ["UNKNOWN", "saveTask"]]) {
+    await assert.rejects(requireOk(Response.json({ error: { code, message: "raw internal detail" } }, { status: 400 })), (error: Error) => {
+      assert.equal(uiErrorKey(error, "saveTask"), key);
+      assert.doesNotMatch(error.message, /raw internal detail/);
+      return true;
+    });
+  }
 });

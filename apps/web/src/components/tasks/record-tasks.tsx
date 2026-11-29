@@ -1,6 +1,8 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
+import { deadlineForPicker } from "@/i18n/dashboard-formats";
+import { requireOk } from "@/i18n/ui-request";
 import { Button } from "@/components/ui/button";
 import { Plus, Check, Circle, Calendar } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -28,7 +30,8 @@ function getRelativeDate(deadline: string): {
   label: string;
   color: string;
 } {
-  const d = new Date(deadline);
+  const d = deadlineForPicker(deadline);
+  if (!d) return { label: "—", color: "text-muted-foreground" };
   if (isToday(d)) return { label: "Today", color: "text-orange-400" };
   if (isTomorrow(d)) return { label: "Tomorrow", color: "text-orange-400" };
   const days = differenceInDays(d, new Date());
@@ -50,6 +53,12 @@ export function RecordTasks({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const initialData = useMemo(() => editingTask ? {
+    ...editingTask,
+    deadline: deadlineForPicker(editingTask.deadline),
+    assigneeIds: editingTask.assignees.map((a) => a.id),
+    recordIds: editingTask.linkedRecords.map((r) => r.id),
+  } : undefined, [editingTask]);
 
   const fetchTasks = useCallback(async () => {
     setLoading(true);
@@ -116,21 +125,21 @@ export function RecordTasks({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      if (!res.ok) throw new Error("Failed to create task");
+      await requireOk(res);
     } else if (editingTask) {
       const res = await fetch(`/api/v1/tasks/${editingTask.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      if (!res.ok) throw new Error("Failed to update task");
+      await requireOk(res);
     }
     fetchTasks();
   }
 
   async function handleDelete() {
     if (!editingTask) return;
-    await fetch(`/api/v1/tasks/${editingTask.id}`, { method: "DELETE" });
+    await requireOk(await fetch(`/api/v1/tasks/${editingTask.id}`, { method: "DELETE" }));
     fetchTasks();
   }
 
@@ -239,21 +248,7 @@ export function RecordTasks({
         defaultRecordId={recordId}
         defaultRecordName={recordDisplayName}
         defaultRecordSlug={objectSlug}
-        initialData={
-          editingTask
-            ? {
-                id: editingTask.id,
-                content: editingTask.content,
-                deadline: editingTask.deadline
-                  ? new Date(editingTask.deadline)
-                  : null,
-                assigneeIds: editingTask.assignees.map((a) => a.id),
-                recordIds: editingTask.linkedRecords.map((r) => r.id),
-                linkedRecords: editingTask.linkedRecords,
-                assignees: editingTask.assignees,
-              }
-            : undefined
-        }
+        initialData={initialData}
         onSave={handleSave}
         onDelete={dialogMode === "edit" ? handleDelete : undefined}
       />

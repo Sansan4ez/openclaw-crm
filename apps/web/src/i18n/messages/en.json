@@ -46,6 +46,48 @@
     "empty": "No filters applied. Add a filter to narrow down records.", "add": "Add filter",
     "operators": { "equals": "is", "not_equals": "is not", "contains": "contains", "not_contains": "does not contain", "starts_with": "starts with", "ends_with": "ends with", "greater_than": "greater than", "less_than": "less than", "greater_than_or_equals": "at least", "less_than_or_equals": "at most", "is_empty": "is empty", "is_not_empty": "is not empty", "in": "is any of", "not_in": "is none of" }
   },
+  "work": {
+    "save": "Save", "saving": "Saving…", "delete": "Delete", "viewAll": "View all", "untitled": "Untitled", "today": "Today", "tomorrow": "Tomorrow", "yesterday": "Yesterday", "thisWeek": "This week", "nextWeek": "Next week", "noDate": "No date",
+    "errors": {
+      "invalid": "Check the fields and try again.", "unauthorized": "Sign in again and retry.", "forbidden": "You do not have permission to do this.", "notFound": "This item or a linked item is no longer available.",
+      "loadTasks": "Could not load tasks.", "createTask": "Could not create the task. Try again.", "saveTask": "Could not update the task. Try again.", "deleteTask": "Could not delete the task. Try again.", "loadMembers": "Could not load users.", "loadRecords": "Could not load records.",
+      "loadNotes": "Could not load notes.", "loadNote": "Could not load the note.", "createNote": "Could not create the note. Try again.", "saveNote": "Could not save the note. Try again.", "deleteNote": "Could not delete the note. Try again.", "copyLink": "Could not copy the link. Try again.",
+      "loadNotifications": "Could not load notifications.", "markRead": "Could not mark the notification as read. Try again.", "markAllRead": "Could not mark all notifications as read. Try again.", "loadOverview": "Some dashboard data could not be loaded."
+    }
+  },
+  "home": {
+    "greeting": "{period, select, morning {Good morning} afternoon {Good afternoon} other {Good evening}}{named, select, yes {, {name}} other {}}",
+    "overdue": "You have {count, plural, one {# overdue task} other {# overdue tasks}}", "dueToday": "{count, plural, one {# task} other {# tasks}} due today", "openNudge": "{count, plural, one {# open task} other {# open tasks}} to work on", "allGood": "Everything looks good today",
+    "taskCount": "{count, plural, one {open task} other {open tasks}}", "peopleCount": "{count, plural, one {contact} other {contacts}}", "companyCount": "{count, plural, one {company} other {companies}}", "dealCount": "{count, plural, one {deal in pipeline} other {deals in pipeline}}",
+    "getStarted": "Get started", "dismissOnboarding": "Dismiss onboarding", "dismissStep": "Dismiss: {title}",
+    "onboarding": {
+      "add-contact": { "title": "Add your first contact", "description": "Import a spreadsheet or add someone manually" },
+      "track-deal": { "title": "Track a deal", "description": "Create a deal to follow an opportunity through your pipeline" },
+      "try-ai": { "title": "Try the AI assistant", "description": "Ask questions about your data in plain language" },
+      "invite-team": { "title": "Invite your team", "description": "Add coworkers so everyone can collaborate" }
+    },
+    "addContact": "Add a contact", "contactDescription": "Person or lead", "addCompany": "Add a company", "companyDescription": "Organization", "dealDescription": "Sales opportunity", "search": "Search everything",
+    "myTasks": "My Tasks", "recentNotes": "Recent Notes", "recentRecords": "Recent Records", "createTaskHint": "Create one from any <contact>contact</contact> or <deal>deal</deal> page", "createNoteHint": "Open a <contact>contact</contact> to write your first note",
+    "askCrm": "Ask your CRM anything", "askExamples": "“Show me deals closing this month” or “How many contacts did I add this week?”"
+  },
+  "tasks": {
+    "count": "{count, plural, one {# task} other {# tasks}}", "new": "New task", "dueDate": "Due date", "task": "Task", "record": "Record", "assignedTo": "Assigned to", "showCompleted": "Show completed", "hideCompleted": "Hide completed", "completed": "Completed", "overdue": "Overdue", "later": "Later",
+    "empty": "No tasks yet", "emptyHint": "Create your first task to get started.", "complete": "Mark task complete", "reopen": "Reopen task", "editLabel": "Edit task: {name}", "moreCount": "+{count, number}",
+    "dueToday": "Due today", "dueTomorrow": "Due tomorrow", "dueYesterday": "Due yesterday", "dueOn": "Due: {date}", "overdueDays": "{count, plural, one {# day overdue} other {# days overdue}}",
+    "createTitle": "Create task", "editTitle": "Edit task", "createDescription": "Fill in the details to create a new task", "editDescription": "Edit the task details", "content": "What needs to be done?",
+    "assign": "Assign", "assignedToYou": "Assigned to you", "assigneeCount": "{count, plural, one {# assignee} other {# assignees}}", "findUser": "Find a user…", "noUsers": "No users", "you": "{name} (you)",
+    "linkedCount": "{count, plural, one {# linked record} other {# linked records}}", "addRecord": "Add record", "removeRecord": "Unlink “{name}”", "createMore": "Create more",
+    "calendar": { "next": "Next month", "previous": "Previous month", "nav": "Calendar navigation", "today": "Today, {date}", "selected": "{date}, selected" }
+  },
+  "notes": {
+    "new": "New note", "creationDate": "Creation date", "favorites": "Favorites", "favoritesHint": "Notes that you favorite will appear here", "empty": "No notes yet", "emptyHint": "Create your first note using the New note button.",
+    "createdToday": "Created today", "older": "Older", "noContent": "This note has no content.", "unknownRecord": "Unknown record", "titlePlaceholder": "Untitled note", "bodyPlaceholder": "Start writing…", "bodyLabel": "Note text", "editDescription": "Edit the note title and text", "delete": "Delete note", "copyLink": "Copy link", "actions": "Note actions",
+    "editor": { "bold": "Bold", "italic": "Italic", "strike": "Strikethrough", "heading": "Heading", "bullets": "Bulleted list", "ordered": "Numbered list", "quote": "Block quote", "divider": "Divider", "undo": "Undo", "redo": "Redo" },
+    "chooseRecord": "Choose record", "chooseDescription": "Select a record to link this note to", "records": "Records", "navigate": "Navigate", "selectRecord": "Select record ↵"
+  },
+  "notifications": {
+    "unreadCount": "{count, plural, one {# unread notification} other {# unread notifications}}", "read": "Read", "unread": "Unread", "markAll": "Mark all read", "markRead": "Mark as read", "open": "Open notification", "empty": "No notifications", "emptyHint": "You're all caught up"
+  },
   "sorting": {
     "title": "Sort", "first": "Sort by", "then": "Then by", "field": "Sort field", "asc": "Ascending", "desc": "Descending", "remove": "Remove sort",
     "empty": "No sorts applied. Records are sorted by creation date.", "add": "Add sort"

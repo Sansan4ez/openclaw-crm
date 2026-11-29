@@ -11,5 +11,5 @@ export default getRequestConfig(async () => {
   const messages = locale === "en" ? en : withEnglishFallback(en, ru, (key) => {
     console.warn("crm_locale_missing_message", { locale, key });
   });
-  return { locale, messages, timeZone: "UTC" };
+  return { locale, messages, timeZone: "UTC", now: new Date() };
 });

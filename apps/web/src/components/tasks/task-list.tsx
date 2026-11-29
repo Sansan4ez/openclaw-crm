@@ -1,514 +1,249 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
+import { useTranslations, useFormatter } from "next-intl";
+import { differenceInCalendarDays, isThisWeek } from "date-fns";
+import { Plus, Check, Circle, Calendar, Eye, EyeOff, ArrowUpDown, ChevronDown, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import {
-  Plus,
-  Check,
-  Circle,
-  Calendar,
-  Eye,
-  EyeOff,
-  ArrowUpDown,
-  ChevronDown,
-  ChevronRight,
-} from "lucide-react";
 import { cn } from "@/lib/utils";
+import { deadlineForPicker } from "@/i18n/dashboard-formats";
+import { parseCalendarDate } from "@/i18n/record-formats";
+import { requireOk, uiErrorKey, type UiErrorKey } from "@/i18n/ui-request";
 import { TaskDialog } from "./task-dialog";
-import {
-  isToday,
-  isTomorrow,
-  isYesterday,
-  isPast,
-  isFuture,
-  isThisWeek,
-  differenceInDays,
-  format,
-} from "date-fns";
-
-// ─── Types ───────────────────────────────────────────────────────────
 
 interface Task {
   id: string;
   content: string;
   deadline: string | null;
   isCompleted: boolean;
-  completedAt: string | null;
-  createdBy: string | null;
-  createdAt: string;
   linkedRecords: { id: string; displayName: string; objectSlug: string }[];
   assignees: { id: string; name: string; email: string }[];
 }
 
-interface CurrentUser {
-  id: string;
-  name: string;
-  email: string;
-}
+const groupLabels = {
+  overdue: "tasks.overdue", today: "work.today", thisWeek: "work.thisWeek",
+  nextWeek: "work.nextWeek", later: "tasks.later", noDate: "work.noDate", completed: "tasks.completed",
+} as const;
+type Group = keyof typeof groupLabels;
 
-// ─── Helpers ─────────────────────────────────────────────────────────
-
-function getRelativeDateLabel(deadline: string): {
-  label: string;
-  color: string;
-} {
-  const d = new Date(deadline);
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-
-  if (isToday(d)) return { label: "Due today", color: "text-orange-400" };
-  if (isTomorrow(d)) return { label: "Due tomorrow", color: "text-orange-400" };
-  if (isYesterday(d)) return { label: "Due yesterday", color: "text-destructive" };
-
-  const days = differenceInDays(d, now);
-  if (days < 0) {
-    return {
-      label: `Overdue ${Math.abs(days)}d`,
-      color: "text-destructive",
-    };
-  }
-  if (days <= 7)
-    return {
-      label: `Due ${format(d, "EEEE")}`,
-      color: "text-orange-400",
-    };
-  return { label: `Due ${format(d, "MMM d")}`, color: "text-muted-foreground" };
-}
-
-type GroupKey =
-  | "overdue"
-  | "today"
-  | "this_week"
-  | "next_week"
-  | "later"
-  | "no_date"
-  | "completed";
-
-function getGroupKey(task: Task): GroupKey {
+function getGroup(task: Task, now: Date): Group {
   if (task.isCompleted) return "completed";
-  if (!task.deadline) return "no_date";
-
-  const d = new Date(task.deadline);
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-
-  if (isPast(d) && !isToday(d)) return "overdue";
-  if (isToday(d)) return "today";
-  if (isThisWeek(d, { weekStartsOn: 1 })) return "this_week";
-
-  const days = differenceInDays(d, now);
-  if (days <= 14) return "next_week";
-  return "later";
+  const date = deadlineForPicker(task.deadline);
+  if (!date) return "noDate";
+  const days = differenceInCalendarDays(date, now);
+  if (days < 0) return "overdue";
+  if (days === 0) return "today";
+  if (isThisWeek(date, { weekStartsOn: 1 })) return "thisWeek";
+  return days <= 14 ? "nextWeek" : "later";
 }
 
-const GROUP_LABELS: Record<GroupKey, string> = {
-  overdue: "Overdue",
-  today: "Today",
-  this_week: "This week",
-  next_week: "Next week",
-  later: "Later",
-  no_date: "No date",
-  completed: "Completed",
-};
-
-const GROUP_ORDER: GroupKey[] = [
-  "overdue",
-  "today",
-  "this_week",
-  "next_week",
-  "later",
-  "no_date",
-  "completed",
-];
-
-// ─── Main Component ─────────────────────────────────────────────────
+const grid = "grid-cols-[minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_120px_150px_120px]";
 
 export function TaskList() {
+  const t = useTranslations();
+  const format = useFormatter();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [showCompleted, setShowCompleted] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
-
-  // Dialog state
+  const [error, setError] = useState<UiErrorKey<"loadTasks" | "saveTask"> | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<string>();
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
   const [editingTask, setEditingTask] = useState<Task | null>(null);
-
-  // Collapsed groups
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<GroupKey>>(
-    new Set()
-  );
+  const [collapsed, setCollapsed] = useState<Set<Group>>(new Set());
+  const initialData = useMemo(() => editingTask ? {
+    ...editingTask,
+    deadline: deadlineForPicker(editingTask.deadline),
+    assigneeIds: editingTask.assignees.map((a) => a.id),
+    recordIds: editingTask.linkedRecords.map((r) => r.id),
+  } : undefined, [editingTask]);
 
   const fetchTasks = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(
-        `/api/v1/tasks?showCompleted=${showCompleted}&limit=200`
-      );
-      if (res.ok) {
-        const data = await res.json();
-        setTasks(data.data.tasks);
-        setTotal(data.data.pagination.total);
-      } else {
-        const data = await res.json().catch(() => null);
-        setError(
-          data?.error?.message || `Failed to load tasks (${res.status})`
-        );
-      }
-    } catch {
-      setError("Network error — could not load tasks");
+      const response = await requireOk(await fetch(`/api/v1/tasks?showCompleted=${showCompleted}&limit=200`));
+      const { data } = await response.json();
+      setTasks(data.tasks);
+      setTotal(data.pagination.total);
+    } catch (error) {
+      setError(uiErrorKey(error, "loadTasks"));
     } finally {
       setLoading(false);
     }
   }, [showCompleted]);
 
-  // Fetch current user
+  useEffect(() => { fetchTasks(); }, [fetchTasks]);
   useEffect(() => {
-    fetch("/api/auth/get-session")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data?.user) {
-          setCurrentUser({
-            id: data.user.id,
-            name: data.user.name || "",
-            email: data.user.email || "",
-          });
-        }
-      })
-      .catch(() => {});
+    fetch("/api/auth/get-session").then((r) => r.json()).then((data) => {
+      if (data?.user) setCurrentUserId(data.user.id);
+    }).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    fetchTasks();
-  }, [fetchTasks]);
-
-  async function toggleComplete(taskId: string, isCompleted: boolean) {
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === taskId ? { ...t, isCompleted: !isCompleted } : t
-      )
-    );
-
-    await fetch(`/api/v1/tasks/${taskId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isCompleted: !isCompleted }),
-    });
+  async function toggleComplete(task: Task) {
+    setUpdating(true);
+    setError(null);
+    try {
+      await requireOk(await fetch(`/api/v1/tasks/${task.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isCompleted: !task.isCompleted }),
+      }));
+      setTasks((previous) => previous.map((item) => item.id === task.id ? { ...item, isCompleted: !task.isCompleted } : item));
+    } catch (error) {
+      setError(uiErrorKey(error, "saveTask"));
+    } finally {
+      setUpdating(false);
+    }
   }
 
-  function openCreateDialog() {
-    setDialogMode("create");
-    setEditingTask(null);
-    setDialogOpen(true);
-  }
-
-  function openEditDialog(task: Task) {
-    setDialogMode("edit");
+  function openDialog(task: Task | null) {
     setEditingTask(task);
     setDialogOpen(true);
   }
 
-  async function handleSave(data: {
-    content: string;
-    deadline: string | null;
-    recordIds: string[];
-    assigneeIds: string[];
-  }) {
-    if (dialogMode === "create") {
-      const res = await fetch("/api/v1/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.error?.message || "Failed to create task");
-      }
-    } else if (editingTask) {
-      const res = await fetch(`/api/v1/tasks/${editingTask.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        throw new Error(err?.error?.message || "Failed to update task");
-      }
-    }
-    fetchTasks();
-  }
-
-  async function handleDelete() {
-    if (!editingTask) return;
-    await fetch(`/api/v1/tasks/${editingTask.id}`, { method: "DELETE" });
-    fetchTasks();
-  }
-
-  function toggleGroup(key: GroupKey) {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+  function toggleGroup(group: Group) {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(group)) next.delete(group);
+      else next.add(group);
       return next;
     });
   }
 
-  // Group tasks
-  const groups = new Map<GroupKey, Task[]>();
+  const groups = new Map<Group, Task[]>();
+  const now = new Date();
   for (const task of tasks) {
-    const key = getGroupKey(task);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(task);
+    const group = getGroup(task, now);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(task);
   }
-
-  const visibleGroups = GROUP_ORDER.filter((key) => groups.has(key));
+  const newTaskButton = (variant: "default" | "outline") => (
+    <Button size="sm" variant={variant} onClick={() => openDialog(null)}>
+      <Plus className="mr-1 h-4 w-4" />{t("tasks.new")}
+    </Button>
+  );
 
   return (
     <div className="flex h-full flex-col">
-      {/* Toolbar */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
         <div className="flex items-center gap-3">
-          <h1 className="text-lg font-semibold">Tasks</h1>
-          <span className="text-sm text-muted-foreground">
-            {total} {total === 1 ? "task" : "tasks"}
-          </span>
+          <h1 className="text-lg font-semibold">{t("nav.tasks")}</h1>
+          <span className="text-sm text-muted-foreground">{t("tasks.count", { count: total })}</span>
         </div>
-        <div className="flex items-center gap-2">
-          {/* Sort pill */}
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground">
-            <ArrowUpDown className="h-3 w-3" />
-            <span>Due date</span>
+            <ArrowUpDown className="h-3 w-3" /><span>{t("tasks.dueDate")}</span>
           </div>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setShowCompleted(!showCompleted)}
-            className="text-xs gap-1"
-          >
-            {showCompleted ? (
-              <EyeOff className="h-3.5 w-3.5" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" />
-            )}
-            {showCompleted ? "Hide completed" : "Show completed"}
+          <Button variant="ghost" size="sm" aria-pressed={showCompleted} onClick={() => setShowCompleted(!showCompleted)} className="text-xs gap-1">
+            {showCompleted ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            {t(showCompleted ? "tasks.hideCompleted" : "tasks.showCompleted")}
           </Button>
-          <Button size="sm" onClick={openCreateDialog}>
-            <Plus className="mr-1 h-4 w-4" />
-            New task
-          </Button>
+          {newTaskButton("default")}
         </div>
       </div>
-
-      {/* Column headers */}
-      <div className="grid grid-cols-[1fr_120px_150px_120px] gap-2 border-b border-border px-4 py-1.5 text-xs font-medium text-muted-foreground">
-        <span>Task</span>
-        <span>Due date</span>
-        <span>Record</span>
-        <span>Assigned to</span>
+      <div className={cn("hidden sm:grid gap-2 border-b border-border px-4 py-1.5 text-xs font-medium text-muted-foreground", grid)}>
+        <span>{t("tasks.task")}</span><span>{t("tasks.dueDate")}</span><span>{t("tasks.record")}</span><span>{t("tasks.assignedTo")}</span>
       </div>
-
-      {/* Error */}
       {error && (
         <div className="mx-4 mt-2 rounded-md bg-destructive/10 border border-destructive/20 px-3 py-2 text-sm text-destructive">
-          {error}
+          <p role="alert">{t(`work.errors.${error}`)}</p>
+          <Button variant="ghost" size="sm" onClick={fetchTasks}>{t("common.retry")}</Button>
         </div>
       )}
-
-      {/* Task list */}
       <div className="flex-1 overflow-auto">
-        {loading && tasks.length === 0 && (
-          <p className="text-muted-foreground text-center py-12">Loading...</p>
-        )}
-
-        {!loading && tasks.length === 0 && (
+        {loading && !tasks.length && <p role="status" className="text-muted-foreground text-center py-12">{t("common.loading")}</p>}
+        {!loading && !error && !tasks.length && (
           <div className="text-center py-12 space-y-2">
-            <p className="text-muted-foreground">
-              No tasks yet! Create your first task to get started.
-            </p>
-            <Button size="sm" variant="outline" onClick={openCreateDialog}>
-              <Plus className="mr-1 h-4 w-4" />
-              New task
-            </Button>
+            <p className="text-muted-foreground">{t("tasks.empty")}</p>
+            <p className="text-sm text-muted-foreground">{t("tasks.emptyHint")}</p>
+            {newTaskButton("outline")}
           </div>
         )}
-
-        {visibleGroups.map((groupKey) => {
-          const groupTasks = groups.get(groupKey)!;
-          const isCollapsed = collapsedGroups.has(groupKey);
-
+        {(Object.keys(groupLabels) as Group[]).map((group) => {
+          const groupTasks = groups.get(group);
+          if (!groupTasks) return null;
+          const isCollapsed = collapsed.has(group);
           return (
-            <div key={groupKey}>
-              {/* Group header */}
-              <button
-                onClick={() => toggleGroup(groupKey)}
-                className="flex w-full items-center gap-2 border-b border-border/50 bg-muted/20 px-4 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/30"
-              >
-                {isCollapsed ? (
-                  <ChevronRight className="h-3 w-3" />
-                ) : (
-                  <ChevronDown className="h-3 w-3" />
-                )}
-                <span
-                  className={cn(
-                    groupKey === "overdue" && "text-destructive"
-                  )}
-                >
-                  {GROUP_LABELS[groupKey]}
-                </span>
-                <span className="ml-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium">
-                  {groupTasks.length}
-                </span>
+            <div key={group}>
+              <button aria-expanded={!isCollapsed} onClick={() => toggleGroup(group)} className="flex w-full items-center gap-2 border-b border-border/50 bg-muted/20 px-4 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted/30">
+                {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                <span className={cn(group === "overdue" && "text-destructive")}>{t(groupLabels[group])}</span>
+                <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px]">{format.number(groupTasks.length)}</span>
               </button>
-
-              {/* Group rows */}
-              {!isCollapsed &&
-                groupTasks.map((task) => (
-                  <TaskRow
-                    key={task.id}
-                    task={task}
-                    onToggle={() => toggleComplete(task.id, task.isCompleted)}
-                    onClick={() => openEditDialog(task)}
-                  />
-                ))}
+              {!isCollapsed && groupTasks.map((task) => (
+                <TaskRow key={task.id} task={task} now={now} updating={updating} onToggle={() => toggleComplete(task)} onEdit={() => openDialog(task)} />
+              ))}
             </div>
           );
         })}
       </div>
-
-      {/* Task Dialog */}
       <TaskDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
-        mode={dialogMode}
-        currentUserId={currentUser?.id}
-        initialData={
-          editingTask
-            ? {
-                id: editingTask.id,
-                content: editingTask.content,
-                deadline: editingTask.deadline
-                  ? new Date(editingTask.deadline)
-                  : null,
-                assigneeIds: editingTask.assignees.map((a) => a.id),
-                recordIds: editingTask.linkedRecords.map((r) => r.id),
-                linkedRecords: editingTask.linkedRecords,
-                assignees: editingTask.assignees,
-              }
-            : undefined
-        }
-        onSave={handleSave}
-        onDelete={dialogMode === "edit" ? handleDelete : undefined}
+        mode={editingTask ? "edit" : "create"}
+        initialData={initialData}
+        currentUserId={currentUserId}
+        onSave={async (data) => {
+          await requireOk(await fetch(editingTask ? `/api/v1/tasks/${editingTask.id}` : "/api/v1/tasks", {
+            method: editingTask ? "PATCH" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(data),
+          }));
+          fetchTasks();
+        }}
+        onDelete={editingTask ? async () => {
+          await requireOk(await fetch(`/api/v1/tasks/${editingTask.id}`, { method: "DELETE" }));
+          fetchTasks();
+        } : undefined}
       />
     </div>
   );
 }
 
-// ─── Table Row ───────────────────────────────────────────────────────
-
-function TaskRow({
-  task,
-  onToggle,
-  onClick,
-}: {
-  task: Task;
-  onToggle: () => void;
-  onClick: () => void;
+function TaskRow({ task, now, updating, onToggle, onEdit }: {
+  task: Task; now: Date; updating: boolean; onToggle: () => void; onEdit: () => void;
 }) {
-  const dateInfo = task.deadline
-    ? getRelativeDateLabel(task.deadline)
-    : null;
-
+  const t = useTranslations("tasks");
+  const format = useFormatter();
+  const deadline = parseCalendarDate(task.deadline);
+  const pickerDay = deadlineForPicker(task.deadline);
+  const days = pickerDay ? differenceInCalendarDays(pickerDay, now) : 0;
+  const label = !deadline ? null : days === -1 ? t("dueYesterday")
+    : days < 0 ? t("overdueDays", { count: -days })
+    : days === 0 ? t("dueToday")
+    : days === 1 ? t("dueTomorrow")
+    : t("dueOn", { date: format.dateTime(deadline, { month: "short", day: "numeric", timeZone: "UTC" }) });
   return (
-    <div
-      className="group grid grid-cols-[1fr_120px_150px_120px] gap-2 items-center border-b border-border/30 px-4 py-2 hover:bg-muted/20 cursor-pointer"
-      onClick={onClick}
-    >
-      {/* Task column */}
+    <div className={cn("grid gap-2 items-center border-b border-border/30 px-4 py-2 hover:bg-muted/20", grid)}>
       <div className="flex items-center gap-2.5 min-w-0">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggle();
-          }}
-          className="shrink-0"
-        >
-          {task.isCompleted ? (
-            <div className="h-4 w-4 rounded-full bg-primary flex items-center justify-center">
-              <Check className="h-2.5 w-2.5 text-primary-foreground" />
-            </div>
-          ) : (
-            <Circle className="h-4 w-4 text-muted-foreground hover:text-primary transition-colors" />
-          )}
+        <button aria-label={t(task.isCompleted ? "reopen" : "complete")} disabled={updating} onClick={onToggle} className="shrink-0">
+          {task.isCompleted ? <Check className="h-4 w-4 text-primary" /> : <Circle className="h-4 w-4 text-muted-foreground hover:text-primary" />}
         </button>
-        <span
-          className={cn(
-            "text-sm truncate",
-            task.isCompleted && "line-through text-muted-foreground"
-          )}
-        >
+        <button aria-label={t("editLabel", { name: task.content })} onClick={onEdit} className={cn("min-w-0 text-left text-sm truncate hover:underline", task.isCompleted && "line-through text-muted-foreground")}>
           {task.content}
+        </button>
+      </div>
+      <div>{label && (
+        <span className={cn("text-xs flex items-center gap-1", task.isCompleted ? "text-muted-foreground" : days < 0 ? "text-destructive" : days <= 7 ? "text-orange-400" : "text-muted-foreground")}>
+          <Calendar className="h-3 w-3 shrink-0" />{label}
         </span>
-      </div>
-
-      {/* Due date column */}
-      <div>
-        {dateInfo && (
-          <span
-            className={cn(
-              "text-xs flex items-center gap-1",
-              task.isCompleted ? "text-muted-foreground" : dateInfo.color
-            )}
-          >
-            <Calendar className="h-3 w-3" />
-            {dateInfo.label}
-          </span>
-        )}
-      </div>
-
-      {/* Record column */}
-      <div className="min-w-0">
-        {task.linkedRecords.length > 0 && (
-          <div className="flex items-center gap-1 truncate">
-            {task.linkedRecords.slice(0, 2).map((rec) => (
-              <Link
-                key={rec.id}
-                href={`/objects/${rec.objectSlug}/${rec.id}`}
-                onClick={(e) => e.stopPropagation()}
-                className="text-xs text-primary hover:underline truncate"
-              >
-                {rec.displayName}
-              </Link>
-            ))}
-            {task.linkedRecords.length > 2 && (
-              <span className="text-xs text-muted-foreground">
-                +{task.linkedRecords.length - 2}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Assigned to column */}
-      <div className="flex items-center gap-1">
-        {task.assignees.slice(0, 3).map((a) => (
-          <div
-            key={a.id}
-            className="h-5 w-5 rounded-full bg-primary/20 flex items-center justify-center text-[10px] font-medium text-primary border border-background shrink-0"
-            title={a.name || a.email}
-          >
-            {(a.name || a.email)[0].toUpperCase()}
-          </div>
+      )}</div>
+      <div className="flex min-w-0 items-center gap-1">
+        {task.linkedRecords.slice(0, 2).map((record) => (
+          <Link key={record.id} href={`/objects/${record.objectSlug}/${record.id}`} className="text-xs text-primary hover:underline truncate">{record.displayName}</Link>
         ))}
-        {task.assignees.length > 3 && (
-          <span className="text-xs text-muted-foreground">
-            +{task.assignees.length - 3}
+        {task.linkedRecords.length > 2 && <span className="text-xs text-muted-foreground">{t("moreCount", { count: task.linkedRecords.length - 2 })}</span>}
+      </div>
+      <div className="flex items-center gap-1">
+        {task.assignees.slice(0, 3).map((assignee) => (
+          <span key={assignee.id} title={assignee.name || assignee.email} className="h-5 w-5 rounded-full bg-primary/20 flex items-center justify-center text-[10px] font-medium text-primary border border-background shrink-0">
+            {(assignee.name || assignee.email).charAt(0).toUpperCase()}
           </span>
-        )}
+        ))}
+        {task.assignees.length > 3 && <span className="text-xs text-muted-foreground">{t("moreCount", { count: task.assignees.length - 3 })}</span>}
       </div>
     </div>
   );
