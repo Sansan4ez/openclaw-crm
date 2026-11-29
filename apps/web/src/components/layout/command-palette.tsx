@@ -17,6 +17,7 @@ import {
   FileText,
   ArrowRight,
 } from "lucide-react";
+import { requireOk, uiErrorKey, type UiErrorKey } from "@/i18n/ui-request";
 import type { SearchResult } from "@/services/search";
 
 const OBJECT_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -38,11 +39,14 @@ const PAGE_ITEMS = [
 export function CommandPalette() {
   const t = useTranslations("palette");
   const nav = useTranslations("nav");
+  const search = useTranslations("search");
+  const errors = useTranslations("work.errors");
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<UiErrorKey<"failed"> | null>(null);
   const router = useRouter();
 
   // Toggle with Ctrl+K / Cmd+K
@@ -60,6 +64,7 @@ export function CommandPalette() {
   // Search API call with debounce
   useEffect(() => {
     setResults([]);
+    setError(null);
     if (!open || !query.trim()) {
       setLoading(false);
       return;
@@ -69,13 +74,11 @@ export function CommandPalette() {
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/v1/search?q=${encodeURIComponent(query)}&limit=10`, { signal: controller.signal });
-        if (res.ok) {
-          const data = await res.json();
-          if (!controller.signal.aborted) setResults(data.data ?? []);
-        }
-      } catch {
-        // Search requests can be cancelled by typing or closing the palette.
+        const res = await requireOk(await fetch(`/api/v1/search?q=${encodeURIComponent(query)}&limit=10`, { signal: controller.signal }));
+        const data = await res.json();
+        if (!controller.signal.aborted) setResults(data.data ?? []);
+      } catch (error) {
+        if (!controller.signal.aborted) setError(uiErrorKey(error, "failed"));
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -146,14 +149,15 @@ export function CommandPalette() {
         </div>
 
         {/* Results */}
+        {error && <p role="alert" className="px-4 pt-2 text-sm text-destructive">{error === "failed" ? search("failed") : errors(error)}</p>}
         <Command.List className="max-h-80 overflow-y-auto p-2">
-          <Command.Empty className="px-4 py-8 text-center text-sm text-muted-foreground">
+          {!error && <Command.Empty className="px-4 py-8 text-center text-sm text-muted-foreground">
             {query.trim()
               ? loading
                 ? t("searching")
                 : t("empty")
               : t("hint")}
-          </Command.Empty>
+          </Command.Empty>}
 
           {/* Search results */}
           {results.length > 0 && (
@@ -171,7 +175,7 @@ export function CommandPalette() {
                     <div className="flex flex-1 flex-col overflow-hidden">
                       <span className="truncate font-medium">{result.title}</span>
                       <span className="truncate text-xs text-muted-foreground">
-                        {result.subtitle}
+                        {result.type === "record" ? result.subtitle : result.objectName ? search("objectListType", { name: result.objectName }) : search("listType")}
                       </span>
                     </div>
                     <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 group-aria-selected:opacity-100" />

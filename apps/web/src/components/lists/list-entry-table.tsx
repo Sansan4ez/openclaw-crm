@@ -1,7 +1,10 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { useTranslations } from "next-intl";
+import { useFormatter } from "next-intl";
+import { useBrowserTimeZone } from "@/i18n/record-formats";
 import {
   useReactTable,
   getCoreRowModel,
@@ -11,7 +14,6 @@ import {
 import type { AttributeType } from "@openclaw-crm/shared";
 import { AttributeCell } from "@/components/records/attribute-cell";
 import { AttributeEditor } from "@/components/records/attribute-editor";
-import { cn } from "@/lib/utils";
 import { ExternalLink, Trash2 } from "lucide-react";
 
 // ─── Types ───────────────────────────────────────────────────────────
@@ -49,7 +51,9 @@ export function ListEntryTable({
   onUpdateEntryValues,
   onRemoveEntry,
 }: ListEntryTableProps) {
-  const router = useRouter();
+  const t = useTranslations();
+  const format = useFormatter();
+  const timeZone = useBrowserTimeZone();
   const [editingCell, setEditingCell] = useState<{
     rowId: string;
     colId: string;
@@ -62,23 +66,20 @@ export function ListEntryTable({
       header: "",
       size: 40,
       cell: ({ row }) => (
-        <button
-          onClick={() =>
-            router.push(
-              `/objects/${row.original.recordObjectSlug}/${row.original.recordId}`
-            )
-          }
-          className="flex items-center justify-center opacity-0 group-hover/row:opacity-100 transition-opacity"
+        <Link
+          href={`/objects/${row.original.recordObjectSlug}/${row.original.recordId}`}
+          aria-label={t("records.openRecord")}
+          className="flex items-center justify-center"
         >
           <ExternalLink className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
-        </button>
+        </Link>
       ),
     };
 
     // Record name column (always shown)
     const nameCol: ColumnDef<ListEntry> = {
       id: "_record_name",
-      header: "Record",
+      header: t("lists.record"),
       size: 200,
       cell: ({ row }) => (
         <span className="font-medium text-sm">
@@ -90,11 +91,11 @@ export function ListEntryTable({
     // Date added column
     const dateCol: ColumnDef<ListEntry> = {
       id: "_added_at",
-      header: "Added",
+      header: t("lists.added"),
       size: 120,
       cell: ({ row }) => (
         <span className="text-xs text-muted-foreground">
-          {new Date(row.original.createdAt).toLocaleDateString()}
+          {format.dateTime(new Date(row.original.createdAt), { dateStyle: "short", timeZone })}
         </span>
       ),
     };
@@ -151,8 +152,12 @@ export function ListEntryTable({
       size: 40,
       cell: ({ row }) => (
         <button
-          onClick={() => onRemoveEntry(row.original.id)}
-          className="flex items-center justify-center opacity-0 group-hover/row:opacity-100 transition-opacity"
+          type="button"
+          aria-label={t("lists.remove")}
+          onClick={() => {
+            if (confirm(t("lists.removeConfirm", { name: row.original.recordDisplayName }))) onRemoveEntry(row.original.id);
+          }}
+          className="flex items-center justify-center"
         >
           <Trash2 className="h-3.5 w-3.5 text-muted-foreground hover:text-destructive" />
         </button>
@@ -160,7 +165,7 @@ export function ListEntryTable({
     };
 
     return [openCol, nameCol, ...attrCols, dateCol, removeCol];
-  }, [listAttributes, editingCell, onUpdateEntryValues, onRemoveEntry, router]);
+  }, [listAttributes, editingCell, onUpdateEntryValues, onRemoveEntry, t, format, timeZone]);
 
   const table = useReactTable({
     data: entries,
@@ -217,7 +222,7 @@ export function ListEntryTable({
                   colSpan={columns.length}
                   className="h-32 text-center text-muted-foreground"
                 >
-                  No entries yet. Add records to this list.
+                  {t("lists.empty")}
                 </td>
               </tr>
             )}

@@ -27,6 +27,22 @@
     "docs": "Docs", "settings": "Settings", "createWorkspace": "Create workspace", "switchWorkspace": "Switch workspace", "newList": "New list",
     "darkMode": "Dark mode", "lightMode": "Light mode", "openMenu": "Open menu", "search": "Search…", "signOut": "Sign out"
   },
+  "search": {
+    "title": "Search", "input": "Search records and lists…", "other": "Other records",
+    "group": "{name} ({count, number})", "lists": "Lists ({count, number})", "listType": "List", "objectListType": "List · {name}",
+    "empty": "No results found", "emptyHint": "Try searching with different keywords.", "failed": "Could not search. Try again."
+  },
+  "recordDetail": {
+    "attributes": "Attributes", "editField": "Edit field: {name}", "activity": "Activity", "related": "Related", "back": "Back to records", "info": "Record info", "id": "Record ID", "object": "Object", "created": "Created", "updated": "Updated",
+    "deleteConfirm": "Delete this record? This cannot be undone.", "deleting": "Deleting…", "notFound": "Record not found",
+    "emptyActivity": "No activity yet.", "emptyRelated": "No related records.", "references": "References", "referencedBy": "Referenced by",
+    "recordCreated": "Record created", "noteAdded": "Note added", "loadActivity": "Could not load activity.", "loadRelated": "Could not load related records."
+  },
+  "lists": {
+    "back": "Go back", "refresh": "Refresh list", "delete": "Delete list", "deleteConfirm": "Delete list “{name}”? This cannot be undone.", "notFound": "List not found",
+    "summary": "{name} · {count, plural, one {# entry} other {# entries}}", "add": "Add record", "addTitle": "Add records to list", "addDescription": "Choose from records of type “{name}”.", "done": "Done",
+    "noAvailable": "No records available to add", "record": "Record", "added": "Added", "remove": "Remove from list", "removeConfirm": "Remove “{name}” from this list? The record itself will not be deleted.", "empty": "No entries yet. Add records to this list."
+  },
   "listCreation": { "title": "Create list", "name": "Name", "placeholder": "e.g. Enterprise prospects", "objectType": "Object type", "submit": "Create" },
   "palette": {
     "label": "Command palette", "input": "Search records, lists, or navigate…", "searching": "Searching…", "empty": "No results found.",
@@ -52,6 +68,7 @@
       "invalid": "Check the fields and try again.", "unauthorized": "Sign in again and retry.", "forbidden": "You do not have permission to do this.", "notFound": "This item or a linked item is no longer available.",
       "loadTasks": "Could not load tasks.", "createTask": "Could not create the task. Try again.", "saveTask": "Could not update the task. Try again.", "deleteTask": "Could not delete the task. Try again.", "loadMembers": "Could not load users.", "loadRecords": "Could not load records.",
       "loadNotes": "Could not load notes.", "loadNote": "Could not load the note.", "createNote": "Could not create the note. Try again.", "saveNote": "Could not save the note. Try again.", "deleteNote": "Could not delete the note. Try again.", "copyLink": "Could not copy the link. Try again.",
+      "loadRecord": "Could not load the record.", "deleteRecord": "Could not delete the record. Try again.", "loadList": "Could not load the list.", "deleteList": "Could not delete the list. Try again.", "addEntry": "Could not add the record. Try again.", "removeEntry": "Could not remove the record. Try again.", "saveEntry": "Could not save the entry. Try again.",
       "loadNotifications": "Could not load notifications.", "markRead": "Could not mark the notification as read. Try again.", "markAllRead": "Could not mark all notifications as read. Try again.", "loadOverview": "Some dashboard data could not be loaded."
     }
   },
@@ -71,7 +88,7 @@
     "askCrm": "Ask your CRM anything", "askExamples": "“Show me deals closing this month” or “How many contacts did I add this week?”"
   },
   "tasks": {
-    "count": "{count, plural, one {# task} other {# tasks}}", "new": "New task", "dueDate": "Due date", "task": "Task", "record": "Record", "assignedTo": "Assigned to", "showCompleted": "Show completed", "hideCompleted": "Hide completed", "completed": "Completed", "overdue": "Overdue", "later": "Later",
+    "completedCount": "Completed ({count, number})", "count": "{count, plural, one {# task} other {# tasks}}", "new": "New task", "dueDate": "Due date", "task": "Task", "record": "Record", "assignedTo": "Assigned to", "showCompleted": "Show completed", "hideCompleted": "Hide completed", "completed": "Completed", "overdue": "Overdue", "later": "Later",
     "empty": "No tasks yet", "emptyHint": "Create your first task to get started.", "complete": "Mark task complete", "reopen": "Reopen task", "editLabel": "Edit task: {name}", "moreCount": "+{count, number}",
     "dueToday": "Due today", "dueTomorrow": "Due tomorrow", "dueYesterday": "Due yesterday", "dueOn": "Due: {date}", "overdueDays": "{count, plural, one {# day overdue} other {# days overdue}}",
     "createTitle": "Create task", "editTitle": "Edit task", "createDescription": "Fill in the details to create a new task", "editDescription": "Edit the task details", "content": "What needs to be done?",
@@ -80,7 +97,7 @@
     "calendar": { "next": "Next month", "previous": "Previous month", "nav": "Calendar navigation", "today": "Today, {date}", "selected": "{date}, selected" }
   },
   "notes": {
-    "new": "New note", "creationDate": "Creation date", "favorites": "Favorites", "favoritesHint": "Notes that you favorite will appear here", "empty": "No notes yet", "emptyHint": "Create your first note using the New note button.",
+    "deleteConfirm": "Delete this note? This cannot be undone.", "new": "New note", "creationDate": "Creation date", "favorites": "Favorites", "favoritesHint": "Notes that you favorite will appear here", "empty": "No notes yet", "emptyHint": "Create your first note using the New note button.",
     "createdToday": "Created today", "older": "Older", "noContent": "This note has no content.", "unknownRecord": "Unknown record", "titlePlaceholder": "Untitled note", "bodyPlaceholder": "Start writing…", "bodyLabel": "Note text", "editDescription": "Edit the note title and text", "delete": "Delete note", "copyLink": "Copy link", "actions": "Note actions",
     "editor": { "bold": "Bold", "italic": "Italic", "strike": "Strikethrough", "heading": "Heading", "bullets": "Bulleted list", "ordered": "Numbered list", "quote": "Block quote", "divider": "Divider", "undo": "Undo", "redo": "Redo" },
     "chooseRecord": "Choose record", "chooseDescription": "Select a record to link this note to", "records": "Records", "navigate": "Navigate", "selectRecord": "Select record ↵"
