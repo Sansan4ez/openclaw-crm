@@ -139,6 +139,25 @@
       "loadAI": "Could not load AI settings.", "saveAI": "Could not save AI settings. Try again.", "invalidAI": "Select a valid model. To enable AI, make sure a workspace key is configured on the server.", "testNotConfigured": "Save AI as enabled and make sure a workspace key is configured on the server, then try again.", "testAI": "Could not connect to the AI provider. Check the configuration and try again."
     }
   },
+  "chat": {
+    "newChat": "New chat", "emptyConversations": "No conversations yet", "deleteChat": "Delete chat: {title}",
+    "message": "Message", "placeholder": "Ask about your CRM data…", "send": "Send message",
+    "welcome": "How can I help you?", "hint": "Ask me anything about your CRM data", "waiting": "Waiting for a response…",
+    "running": "Running {action}…", "tool": "Tool", "noResult": "No result", "result": "Result returned",
+    "resultCount": "{count, plural, one {# result returned} other {# results returned}}", "toolError": "Action failed",
+    "confirmation": { "approve": "Approve", "reject": "Reject", "approved": "Approved", "rejected": "Rejected", "expired": "Expired" },
+    "actions": {
+      "search_records": "Search records", "list_objects": "List objects", "list_records": "List records", "get_record": "Fetch record",
+      "list_tasks": "List tasks", "get_notes_for_record": "Fetch notes", "list_lists": "List lists", "list_list_entries": "List entries",
+      "create_record": "Create record", "update_record": "Update record", "delete_record": "Delete record", "create_task": "Create task", "create_note": "Create note"
+    },
+    "errors": {
+      "list": "Could not load chats. Try again.", "history": "Could not load chat history. Try again.", "create": "Could not create a chat. Try again.",
+      "delete": "Could not delete the chat. Try again.", "response": "Could not get a response. Try again.", "decision": "Could not complete the decision. Check the chat before trying again.",
+      "connection": "Connection error. Please try again.", "invalid": "The chat request could not be accepted.",
+      "unauthorized": "Sign in again to use the chat.", "forbidden": "You do not have permission for this action.", "notFound": "This chat or action is no longer available."
+    }
+  },
   "sorting": {
     "title": "Sort", "first": "Sort by", "then": "Then by", "field": "Sort field", "asc": "Ascending", "desc": "Descending", "remove": "Remove sort",
     "empty": "No sorts applied. Records are sorted by creation date.", "add": "Add sort"

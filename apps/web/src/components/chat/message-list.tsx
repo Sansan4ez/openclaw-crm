@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
+import { useTranslations } from "next-intl";
+import { actionLabel } from "./action-label";
 import { cn } from "@/lib/utils";
 import type { PendingToolCall } from "@/services/chat-decisions";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +32,7 @@ interface Message {
 interface MessageListProps {
   messages: Message[];
   streamingContent: string;
+  runningActions?: string[];
   isStreaming: boolean;
   pendingToolCall: PendingToolCall | null;
   confirmLoading: boolean;
@@ -37,52 +40,25 @@ interface MessageListProps {
   onReject: () => void;
 }
 
-const TOOL_LABELS: Record<string, string> = {
-  search_records: "Searched records",
-  list_objects: "Listed objects",
-  list_records: "Listed records",
-  get_record: "Fetched record",
-  list_tasks: "Listed tasks",
-  get_notes_for_record: "Fetched notes",
-  list_lists: "Listed lists",
-  list_list_entries: "Listed entries",
-  create_record: "Create record",
-  update_record: "Update record",
-  delete_record: "Delete record",
-  create_task: "Create task",
-  create_note: "Create note",
-};
-
-function formatToolResult(content: string | null): { summary: string; detail: string } {
-  if (!content) return { summary: "No result", detail: "No result" };
+function formatToolResult(content: string | null, t: ReturnType<typeof useTranslations<"chat">>): { summary: string; detail: string } {
+  if (!content) return { summary: t("noResult"), detail: t("noResult") };
   try {
     const parsed = JSON.parse(content);
-    // Handle arrays (e.g. list results)
-    if (Array.isArray(parsed)) {
-      const count = parsed.length;
-      return {
-        summary: `${count} result${count !== 1 ? "s" : ""} returned`,
-        detail: JSON.stringify(parsed, null, 2),
-      };
+    // Localize the status, not the result payload.
+    if (parsed?.error) return { summary: t("toolError"), detail: t("toolError") };
+    if (parsed?.rejected === true) {
+      return { summary: t("confirmation.rejected"), detail: JSON.stringify(parsed, null, 2) };
     }
-    // Handle objects with data arrays
-    if (parsed.data && Array.isArray(parsed.data)) {
-      const count = parsed.data.length;
-      return {
-        summary: `${count} result${count !== 1 ? "s" : ""} returned`,
-        detail: JSON.stringify(parsed, null, 2),
-      };
-    }
-    // Handle error objects
-    if (parsed.error) {
-      return { summary: `Error: ${parsed.error}`, detail: JSON.stringify(parsed, null, 2) };
+    const items = Array.isArray(parsed) ? parsed : parsed?.data;
+    if (Array.isArray(items)) {
+      return { summary: t("resultCount", { count: items.length }), detail: JSON.stringify(parsed, null, 2) };
     }
     // Handle single record result
     if (parsed.id) {
       const name = parsed.displayName || parsed.name || parsed.content || parsed.id;
       return { summary: String(name), detail: JSON.stringify(parsed, null, 2) };
     }
-    return { summary: "Result returned", detail: JSON.stringify(parsed, null, 2) };
+    return { summary: t("result"), detail: JSON.stringify(parsed, null, 2) };
   } catch {
     // Plain text result
     const trimmed = content.length > 80 ? content.slice(0, 80) + "..." : content;
@@ -93,26 +69,29 @@ function formatToolResult(content: string | null): { summary: string; detail: st
 export function MessageList({
   messages,
   streamingContent,
+  runningActions,
   isStreaming,
   pendingToolCall,
   confirmLoading,
   onApprove,
   onReject,
 }: MessageListProps) {
+  const t = useTranslations("chat");
+  const translateAction = useTranslations("chat.actions");
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamingContent, isStreaming, pendingToolCall]);
+  }, [messages, streamingContent, runningActions, isStreaming, pendingToolCall]);
 
   return (
     <div className="flex-1 overflow-y-auto p-4">
       <div className="max-w-3xl mx-auto space-y-4">
-        {messages.length === 0 && !streamingContent && (
+        {messages.length === 0 && !isStreaming && (
           <div className="flex flex-col items-center justify-center py-20 text-muted-foreground">
             <Bot className="h-12 w-12 mb-4 opacity-30" />
-            <p className="text-lg font-medium">How can I help you?</p>
-            <p className="text-sm mt-1">Ask me anything about your CRM data</p>
+            <p className="text-lg font-medium text-center">{t("welcome")}</p>
+            <p className="mt-1 text-center text-sm">{t("hint")}</p>
           </div>
         )}
 
@@ -122,13 +101,13 @@ export function MessageList({
 
           // Tool results - render as collapsible result
           if (msg.role === "tool") {
-            const label = TOOL_LABELS[msg.toolName || ""] || msg.toolName || "Tool";
-            const resultContent = formatToolResult(msg.content);
+            const label = msg.toolName ? actionLabel(msg.toolName, translateAction) : t("tool");
+            const resultContent = formatToolResult(msg.content, t);
             return (
               <div key={msg.id} className="pl-10 space-y-1">
                 <details className="group">
-                  <summary className="inline-flex items-center gap-1.5 cursor-pointer list-none">
-                    <Badge variant="secondary" className="gap-1 text-xs">
+                  <summary className="inline-flex flex-wrap items-center gap-1.5 cursor-pointer list-none">
+                    <Badge variant="secondary" className="max-w-full gap-1 whitespace-normal break-all text-xs">
                       <Wrench className="h-3 w-3" />
                       {label}
                     </Badge>
@@ -192,17 +171,17 @@ export function MessageList({
 
               {/* Render confirmation cards for resolved tool calls only (pending ones are shown via pendingToolCall prop) */}
               {pending?.map((tc) => {
-                if (tc.status === "approved" || tc.status === "rejected") {
+                if (tc.status === "approved" || tc.status === "rejected" || tc.status === "expired") {
                   let parsedArgs: Record<string, unknown> = {};
                   try { parsedArgs = JSON.parse(tc.arguments); } catch {}
                   return (
-                    <div key={tc.id} className="pl-10 mt-2">
+                    <div key={tc.id} className="mt-2 sm:pl-10">
                       <ConfirmationCard
                         toolName={tc.name}
                         toolArgs={parsedArgs}
                         onApprove={onApprove}
                         onReject={onReject}
-                        resolved={tc.status as "approved" | "rejected"}
+                        resolved={tc.status}
                       />
                     </div>
                   );
@@ -220,12 +199,17 @@ export function MessageList({
               <Bot className="h-4 w-4" />
             </div>
             <div className="rounded-lg px-3 py-2 text-sm bg-muted max-w-[80%]">
-              {streamingContent ? (
+              {runningActions?.map((name, i) => (
+                <p key={i} role="status" className="break-words">{t("running", { action: actionLabel(name, translateAction) })}</p>
+              ))}
+              {streamingContent && (
                 <div className="whitespace-pre-wrap break-words prose prose-sm dark:prose-invert max-w-none">
                   <SimpleMarkdown content={streamingContent} />
                 </div>
-              ) : (
-                <div className="flex items-center gap-1 py-1 px-1">
+              )}
+              {!streamingContent && !runningActions?.length && (
+                <div role="status" className="flex flex-wrap items-center gap-1 py-1 px-1">
+                  <span className="mr-1">{t("waiting")}</span>
                   <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/60 animate-bounce [animation-delay:0ms]" />
                   <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/60 animate-bounce [animation-delay:150ms]" />
                   <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/60 animate-bounce [animation-delay:300ms]" />
@@ -237,7 +221,7 @@ export function MessageList({
 
         {/* Pending tool call confirmation from persisted conversation state */}
         {pendingToolCall && (
-          <div className="pl-10">
+          <div className="sm:pl-10">
             <ConfirmationCard
               toolName={pendingToolCall.name}
               toolArgs={pendingToolCall.arguments}

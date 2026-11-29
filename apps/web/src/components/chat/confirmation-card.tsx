@@ -5,13 +5,8 @@ import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/componen
 import { Badge } from "@/components/ui/badge";
 import { Check, X, Loader2 } from "lucide-react";
 
-const TOOL_LABELS: Record<string, string> = {
-  create_record: "Create Record",
-  update_record: "Update Record",
-  delete_record: "Delete Record",
-  create_task: "Create Task",
-  create_note: "Create Note",
-};
+import { useTranslations } from "next-intl";
+import { actionLabel } from "./action-label";
 
 interface ConfirmationCardProps {
   toolName: string;
@@ -19,7 +14,7 @@ interface ConfirmationCardProps {
   onApprove: () => void;
   onReject: () => void;
   loading?: boolean;
-  resolved?: "approved" | "rejected";
+  resolved?: "approved" | "rejected" | "expired";
 }
 
 export function ConfirmationCard({
@@ -30,24 +25,29 @@ export function ConfirmationCard({
   loading,
   resolved,
 }: ConfirmationCardProps) {
-  const label = TOOL_LABELS[toolName] || toolName;
+  const t = useTranslations("chat.confirmation");
+  const translateAction = useTranslations("chat.actions");
+  const label = actionLabel(toolName, translateAction);
 
   return (
     <Card className="max-w-sm border-amber-200 bg-amber-50/50 dark:border-amber-900 dark:bg-amber-950/20">
       <CardHeader className="pb-2 pt-4 px-4">
-        <CardTitle className="text-sm flex items-center gap-2">
-          <Badge variant="outline" className="text-xs">
+        <CardTitle className="text-sm flex flex-wrap items-center gap-2">
+          <Badge variant="outline" className="min-w-0 max-w-full whitespace-normal break-words text-xs">
             {label}
           </Badge>
           {resolved === "approved" && (
             <Badge className="bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300">
-              Approved
+              {t("approved")}
             </Badge>
           )}
           {resolved === "rejected" && (
             <Badge variant="secondary" className="bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300">
-              Rejected
+              {t("rejected")}
             </Badge>
+          )}
+          {resolved === "expired" && (
+            <Badge variant="secondary">{t("expired")}</Badge>
           )}
         </CardTitle>
       </CardHeader>
@@ -57,7 +57,7 @@ export function ConfirmationCard({
         </pre>
       </CardContent>
       {!resolved && (
-        <CardFooter className="px-4 pb-3 gap-2">
+        <CardFooter className="flex-wrap px-4 pb-3 gap-2">
           <Button
             size="sm"
             onClick={onApprove}
@@ -69,7 +69,7 @@ export function ConfirmationCard({
             ) : (
               <Check className="h-3 w-3" />
             )}
-            Approve
+            {t("approve")}
           </Button>
           <Button
             size="sm"
@@ -79,7 +79,7 @@ export function ConfirmationCard({
             className="gap-1"
           >
             <X className="h-3 w-3" />
-            Reject
+            {t("reject")}
           </Button>
         </CardFooter>
       )}

@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { test } from "node:test";
+import { NextIntlClientProvider } from "next-intl";
+import en from "@/i18n/messages/en.json";
 import { MessageList } from "@/components/chat/message-list";
 import type { PendingToolCall } from "@/services/chat-decisions";
 
@@ -16,10 +18,11 @@ test("chat displays a confirmation only for durable pending state", () => {
     streamingContent: "", isStreaming: false, confirmLoading: false, onApprove() {}, onReject() {},
   };
   const render = (pendingToolCall: Parameters<typeof MessageList>[0]["pendingToolCall"]) =>
-    renderToStaticMarkup(createElement(MessageList, { ...props, pendingToolCall }));
+    renderToStaticMarkup(createElement(NextIntlClientProvider, { locale: "en", messages: en, timeZone: "UTC" },
+      createElement(MessageList, { ...props, pendingToolCall })));
   assert.doesNotMatch(render(null), /Approve|Reject/);
   const html = render({ messageId: "message", toolCallId: "call", name: "create_task", arguments: args });
-  assert.match(html, /Create Task/);
+  assert.match(html, /Create task/);
   assert.match(html, /Follow up/);
   assert.match(html, /Approve/);
   assert.match(html, /Reject/);
