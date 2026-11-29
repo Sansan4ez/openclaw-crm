@@ -39,13 +39,11 @@ marketing/
 .claude/writers/
 .claude/agents/writer-*.md
 
-# Internal dev docs (keep the localization RFC and the public docs route)
+# Internal dev docs (keep RFCs and the public docs route)
 docs/
 !/docs/
 /docs/*
 !/docs/rfc/
-/docs/rfc/*
-!/docs/rfc/0002-crm-localization.md
 !/apps/web/src/app/(public)/docs/
 frontend-redesign/
 ASK.md
