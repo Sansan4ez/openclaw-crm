@@ -14,14 +14,17 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Loader2, Plus, Trash2, Copy, Check, AlertTriangle } from "lucide-react";
+import { useTranslations } from "next-intl";
+import { SettingsErrorAlert, SettingsLoading, useSettingsDate, type SettingsError } from "@/components/settings/settings-feedback";
+import { requireOk, uiErrorKey } from "@/i18n/ui-request";
 import type { ApiScope } from "@/lib/api-policy";
 
-const scopeOptions: Record<ApiScope, string> = {
-  "crm:read": "Read CRM data",
-  "crm:write": "Modify CRM data",
-  "workspace:admin": "Manage workspace and members",
-  "ai:chat": "Use AI chat (tools also require CRM permissions)",
-};
+const scopeOptions = {
+  "crm:read": "read",
+  "crm:write": "write",
+  "workspace:admin": "admin",
+  "ai:chat": "chat",
+} as const satisfies Record<ApiScope, string>;
 
 interface ApiKey {
   id: string;
@@ -34,9 +37,13 @@ interface ApiKey {
 }
 
 export default function ApiKeysPage() {
+  const t = useTranslations("settings");
+  const common = useTranslations("common");
+  const date = useSettingsDate();
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState<SettingsError | null>(null);
+  const [dialogError, setDialogError] = useState<SettingsError | null>(null);
 
   // Create dialog
   const [showCreate, setShowCreate] = useState(false);
@@ -54,12 +61,13 @@ export default function ApiKeysPage() {
 
   async function fetchKeys() {
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetch("/api/v1/api-keys");
-      if (res.ok) {
-        const data = await res.json();
-        setKeys(data.data?.api_keys ?? []);
-      }
+      const res = await requireOk(await fetch("/api/v1/api-keys"));
+      const data = await res.json();
+      setKeys(data.data?.api_keys ?? []);
+    } catch (error) {
+      setLoadError(uiErrorKey(error, "loadKeys"));
     } finally {
       setLoading(false);
     }
@@ -73,24 +81,21 @@ export default function ApiKeysPage() {
     e.preventDefault();
     if (!newName.trim() || !scopes.length) return;
     setCreating(true);
-    setError("");
+    setDialogError(null);
     try {
       const res = await fetch("/api/v1/api-keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: newName.trim(), scopes }),
       });
-      if (res.ok) {
-        const data = await res.json();
-        setRevealedKey(data.data.key);
-        setNewName("");
-        setScopes([]);
-        setShowCreate(false);
-        fetchKeys();
-      } else {
-        const data = await res.json();
-        setError(data.error?.message ?? "Failed to create API key");
-      }
+      const data = await (await requireOk(res)).json();
+      setRevealedKey(data.data.key);
+      setNewName("");
+      setScopes([]);
+      setShowCreate(false);
+      fetchKeys();
+    } catch (error) {
+      setDialogError(uiErrorKey(error, "createKey"));
     } finally {
       setCreating(false);
     }
@@ -99,71 +104,59 @@ export default function ApiKeysPage() {
   async function handleRevoke() {
     if (!revokeTarget) return;
     setRevoking(true);
+    setDialogError(null);
     try {
       const res = await fetch(`/api/v1/api-keys/${revokeTarget.id}`, {
         method: "DELETE",
       });
-      if (res.ok) {
-        setKeys((prev) => prev.filter((k) => k.id !== revokeTarget.id));
-        setRevokeTarget(null);
-      } else {
-        const data = await res.json();
-        setError(data.error?.message ?? "Failed to revoke API key");
-      }
+      await requireOk(res);
+      setKeys((prev) => prev.filter((k) => k.id !== revokeTarget.id));
+      setRevokeTarget(null);
+    } catch (error) {
+      setDialogError(uiErrorKey(error, "revokeKey"));
     } finally {
       setRevoking(false);
     }
   }
 
-  function handleCopy() {
-    if (revealedKey) {
-      navigator.clipboard.writeText(revealedKey);
+  async function handleCopy() {
+    if (!revealedKey) return;
+    setDialogError(null);
+    try {
+      await navigator.clipboard.writeText(revealedKey);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setDialogError("copy");
     }
   }
 
   return (
     <div className="max-w-2xl">
-      <div className="flex items-center justify-between mb-6">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">API Keys</h1>
+          <h1 className="text-xl font-semibold">{t("keys.title")}</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Manage API keys for programmatic access. Keys use Bearer token authentication.
+            {t("keys.description")}
           </p>
         </div>
-        <Button onClick={() => setShowCreate(true)}>
+        <Button onClick={() => { setDialogError(null); setShowCreate(true); }}>
           <Plus className="mr-1 h-4 w-4" />
-          Create Key
+          {t("keys.createTitle")}
         </Button>
       </div>
 
-      {error && (
-        <div className="mb-4 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-          {error}
-          <button
-            onClick={() => setError("")}
-            className="ml-2 underline hover:no-underline"
-          >
-            dismiss
-          </button>
-        </div>
-      )}
-
-      {loading ? (
-        <div className="flex items-center justify-center py-12">
-          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-        </div>
-      ) : (
-        <div className="border rounded-lg overflow-hidden">
+      <SettingsErrorAlert error={loadError} />
+      {loading ? <SettingsLoading /> : !loadError && (
+        <div className="border rounded-lg overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b bg-muted/50">
-                <th className="px-4 py-3 text-left font-medium">Name</th>
-                <th className="px-4 py-3 text-left font-medium">Key</th>
-                <th className="px-4 py-3 text-left font-medium">Created</th>
-                <th className="px-4 py-3 text-left font-medium">Last Used</th>
-                <th className="px-4 py-3 text-right font-medium">Actions</th>
+                <th className="px-4 py-3 text-left font-medium">{t("keys.name")}</th>
+                <th className="px-4 py-3 text-left font-medium">{t("keys.key")}</th>
+                <th className="px-4 py-3 text-left font-medium">{t("created")}</th>
+                <th className="px-4 py-3 text-left font-medium">{t("keys.lastUsed")}</th>
+                <th className="px-4 py-3 text-right font-medium">{t("actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -173,7 +166,7 @@ export default function ApiKeysPage() {
                     <span className="font-medium">{key.name}</span>
                     {key.expiresAt && (
                       <Badge variant="outline" className="ml-2 text-xs">
-                        Expires {new Date(key.expiresAt).toLocaleDateString()}
+                        {t("keys.expires", { date: date(key.expiresAt) })}
                       </Badge>
                     )}
                   </td>
@@ -183,18 +176,19 @@ export default function ApiKeysPage() {
                     </code>
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">
-                    {new Date(key.createdAt).toLocaleDateString()}
+                    {date(key.createdAt)}
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">
                     {key.lastUsedAt
-                      ? new Date(key.lastUsedAt).toLocaleDateString()
-                      : "Never"}
+                      ? date(key.lastUsedAt)
+                      : t("keys.neverUsed")}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => setRevokeTarget(key)}
+                      aria-label={t("keys.revokeLabel", { name: key.name })}
+                      onClick={() => { setDialogError(null); setRevokeTarget(key); }}
                       className="h-8 w-8 text-muted-foreground hover:text-destructive"
                     >
                       <Trash2 className="h-4 w-4" />
@@ -206,7 +200,7 @@ export default function ApiKeysPage() {
           </table>
           {keys.length === 0 && (
             <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-              No API keys yet. Create one to get started.
+              {t("keys.empty")}
             </div>
           )}
         </div>
@@ -214,49 +208,50 @@ export default function ApiKeysPage() {
 
       {/* Create dialog */}
       <Dialog open={showCreate} onOpenChange={setShowCreate}>
-        <DialogContent>
+        <DialogContent closeLabel={common("close")} className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Create API Key</DialogTitle>
+            <DialogTitle>{t("keys.createTitle")}</DialogTitle>
             <DialogDescription>
-              Create a new API key for programmatic access to the CRM.
+              {t("keys.createDescription")}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCreate}>
             <div className="space-y-4 py-4">
               <div className="space-y-2">
-                <Label htmlFor="key-name">Name</Label>
+                <Label htmlFor="key-name">{t("keys.name")}</Label>
                 <Input
                   id="key-name"
-                  placeholder="e.g. Claude Agent, CI Pipeline"
+                  placeholder={t("keys.namePlaceholder")}
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   autoFocus
                 />
               </div>
               <fieldset className="space-y-1">
-                <legend className="text-sm font-medium">Access scopes</legend>
-                {(Object.entries(scopeOptions) as [ApiScope, string][]).map(([scope, label]) => (
+                <legend className="text-sm font-medium">{t("keys.scopes")}</legend>
+                {(Object.keys(scopeOptions) as ApiScope[]).map((scope) => (
                   <label key={scope} className="flex items-center gap-2 text-sm">
                     <input type="checkbox" checked={scopes.includes(scope)} onChange={(event) => {
                       const checked = event.target.checked;
                       setScopes((current) => checked ? [...current, scope] : current.filter((item) => item !== scope));
                     }} />
-                    {label}
+                    {t(`keys.scopeLabels.${scopeOptions[scope]}`)}
                   </label>
                 ))}
               </fieldset>
             </div>
+            <SettingsErrorAlert error={showCreate ? dialogError : null} />
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => setShowCreate(false)}
               >
-                Cancel
+                {common("cancel")}
               </Button>
               <Button type="submit" disabled={creating || !newName.trim() || !scopes.length}>
                 {creating && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
-                Create
+                {t("create")}
               </Button>
             </DialogFooter>
           </form>
@@ -271,11 +266,11 @@ export default function ApiKeysPage() {
           setCopied(false);
         }}
       >
-        <DialogContent>
+        <DialogContent closeLabel={common("close")} className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>API Key Created</DialogTitle>
+            <DialogTitle>{t("keys.createdTitle")}</DialogTitle>
             <DialogDescription>
-              Copy this key now. You won't be able to see it again.
+              {t("keys.revealDescription")}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
@@ -284,6 +279,7 @@ export default function ApiKeysPage() {
               <Button
                 variant="ghost"
                 size="icon"
+                aria-label={t(copied ? "copied" : "keys.copyKey")}
                 onClick={handleCopy}
                 className="h-8 w-8 shrink-0"
               >
@@ -297,11 +293,13 @@ export default function ApiKeysPage() {
             <div className="flex items-start gap-2 rounded-md border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm">
               <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-yellow-600" />
               <span>
-                Store this key securely. It will not be shown again. Use it as a
-                Bearer token: <code className="text-xs">Authorization: Bearer {"<key>"}</code>
+                {t.rich("keys.revealWarning", {
+                  code: () => <code className="break-all text-xs">Authorization: Bearer {"<key>"}</code>,
+                })}
               </span>
             </div>
           </div>
+          <SettingsErrorAlert error={revealedKey ? dialogError : null} />
           <DialogFooter>
             <Button
               onClick={() => {
@@ -309,7 +307,7 @@ export default function ApiKeysPage() {
                 setCopied(false);
               }}
             >
-              Done
+              {t("done")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -317,17 +315,17 @@ export default function ApiKeysPage() {
 
       {/* Revoke confirmation dialog */}
       <Dialog open={!!revokeTarget} onOpenChange={() => setRevokeTarget(null)}>
-        <DialogContent>
+        <DialogContent closeLabel={common("close")} className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Revoke API Key</DialogTitle>
-            <DialogDescription>
-              Are you sure you want to revoke &quot;{revokeTarget?.name}&quot;? Any
-              applications using this key will lose access immediately.
+            <DialogTitle>{t("keys.revokeTitle")}</DialogTitle>
+            <DialogDescription className="break-words">
+              {t("keys.revokeConfirm", { name: revokeTarget?.name ?? "" })}
             </DialogDescription>
           </DialogHeader>
+          <SettingsErrorAlert error={revokeTarget ? dialogError : null} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setRevokeTarget(null)}>
-              Cancel
+              {common("cancel")}
             </Button>
             <Button
               variant="destructive"
@@ -335,7 +333,7 @@ export default function ApiKeysPage() {
               disabled={revoking}
             >
               {revoking && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
-              Revoke Key
+              {t("keys.revokeTitle")}
             </Button>
           </DialogFooter>
         </DialogContent>

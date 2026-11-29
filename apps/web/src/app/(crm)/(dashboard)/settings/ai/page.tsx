@@ -1,9 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useTranslations } from "next-intl";
+import { SettingsErrorAlert, SettingsLoading, type SettingsError } from "@/components/settings/settings-feedback";
+import { requireOk, uiErrorKey } from "@/i18n/ui-request";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { CheckCircle2, XCircle, Loader2 } from "lucide-react";
+import { CheckCircle2, Loader2 } from "lucide-react";
 
 const MODELS = [
   { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4" },
@@ -16,18 +19,23 @@ const MODELS = [
 ];
 
 export default function AISettingsPage() {
+  const t = useTranslations("settings.ai");
+  const work = useTranslations("work");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<SettingsError | null>(null);
   const [model, setModel] = useState("anthropic/claude-sonnet-4");
   const [hasApiKey, setHasApiKey] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [savedEnabled, setSavedEnabled] = useState(false);
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState<SettingsError | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<"success" | "error" | null>(null);
-  const [testMessage, setTestMessage] = useState("");
+  const [testSucceeded, setTestSucceeded] = useState(false);
+  const [testError, setTestError] = useState<SettingsError | null>(null);
 
   useEffect(() => {
     fetch("/api/v1/ai-settings")
+      .then(requireOk)
       .then((res) => res.json())
       .then((data) => {
         if (data.data) {
@@ -37,27 +45,25 @@ export default function AISettingsPage() {
           setSavedEnabled(data.data.enabled);
         }
       })
-      .catch(() => {});
+      .catch((error) => setLoadError(uiErrorKey(error, "loadAI")))
+      .finally(() => setLoading(false));
   }, []);
 
   async function handleSave() {
     setSaving(true);
-    setSaveError("");
+    setSaveError(null);
     try {
       const res = await fetch("/api/v1/ai-settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model, enabled }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        setHasApiKey(data.data.hasApiKey);
-        setSavedEnabled(data.data.enabled);
-      } else {
-        setSaveError(data.error?.message || "Could not save AI settings");
-      }
-    } catch {
-      setSaveError("Could not save AI settings");
+      const data = await (await requireOk(res)).json();
+      setHasApiKey(data.data.hasApiKey);
+      setSavedEnabled(data.data.enabled);
+    } catch (error) {
+      const key = uiErrorKey(error, "saveAI");
+      setSaveError(key === "invalid" ? "invalidAI" : key);
     } finally {
       setSaving(false);
     }
@@ -65,21 +71,19 @@ export default function AISettingsPage() {
 
   async function handleTest() {
     setTesting(true);
-    setTestResult(null);
-    setTestMessage("");
+    setTestSucceeded(false);
+    setTestError(null);
     try {
-      const res = await fetch("/api/v1/ai-settings/test", { method: "POST" });
+      const res = await requireOk(await fetch("/api/v1/ai-settings/test", { method: "POST" }));
       const data = await res.json();
-      if (res.ok && data.data?.success) {
-        setTestResult("success");
-        setTestMessage("Connection successful");
+      if (data.data?.success === true) {
+        setTestSucceeded(true);
       } else {
-        setTestResult("error");
-        setTestMessage(data.error?.message || data.data?.error || "Connection failed");
+        setTestError("testAI");
       }
-    } catch {
-      setTestResult("error");
-      setTestMessage("Network error");
+    } catch (error) {
+      const key = uiErrorKey(error, "testAI");
+      setTestError(key === "invalid" ? "testNotConfigured" : key);
     } finally {
       setTesting(false);
     }
@@ -88,37 +92,37 @@ export default function AISettingsPage() {
   return (
     <div className="max-w-xl space-y-8">
       <div>
-        <h1 className="text-2xl font-bold">AI Agent</h1>
+        <h1 className="text-2xl font-bold">{t("title")}</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Configure the AI assistant that can answer questions about your CRM data and take actions on your behalf.
+          {t("description")}
         </p>
       </div>
 
-      <div className="space-y-4">
+      <SettingsErrorAlert error={loadError} />
+      {loading ? <SettingsLoading /> : !loadError && <div className="space-y-4">
         <div className="space-y-2">
           <p id="ai-disclosure" className="text-sm text-muted-foreground">
-            When enabled and used, OpenRouter and the selected model provider receive chat history,
-            CRM schema and tool results, which may contain workspace data. Enable only if your
-            workspace permits sending that data to these providers.
+            {t("disclosure")}
           </p>
           <p className="text-xs text-muted-foreground">
-            {hasApiKey ? "A workspace key is configured on the server." : "Ask your deployment operator to provision a workspace key."}
+            {t(hasApiKey ? "keyConfigured" : "keyMissing")}
           </p>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)}
               aria-describedby="ai-disclosure" />
-            Enable AI in this workspace
+            {t("enable")}
           </label>
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="model">Model</Label>
+          <Label htmlFor="model">{t("model")}</Label>
           <select
             id="model"
             value={model}
             onChange={(e) => setModel(e.target.value)}
             className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
+            {!MODELS.some((m) => m.value === model) && <option value={model}>{model}</option>}
             {MODELS.map((m) => (
               <option key={m.value} value={m.value}>
                 {m.label}
@@ -127,24 +131,25 @@ export default function AISettingsPage() {
           </select>
         </div>
 
-        <div className="flex items-center gap-3 pt-2">
+        <div className="flex flex-wrap items-center gap-3 pt-2">
           <Button onClick={handleSave} disabled={saving}>
             {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-            Save
+            {work(saving ? "saving" : "save")}
           </Button>
           <Button variant="outline" onClick={handleTest} disabled={testing || saving || !hasApiKey || !enabled || !savedEnabled}>
             {testing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-            Test Connection
+            {t(testing ? "testing" : "test")}
           </Button>
-          {testResult && (
-            <span className={`flex items-center gap-1 text-sm ${testResult === "success" ? "text-green-600" : "text-red-600"}`}>
-              {testResult === "success" ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
-              {testMessage}
+          {testSucceeded && (
+            <span role="status" className="flex items-center gap-1 text-sm text-green-600">
+              <CheckCircle2 className="h-4 w-4" />
+              {t("connected")}
             </span>
           )}
         </div>
-        {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
-      </div>
+        <SettingsErrorAlert error={testError} />
+        <SettingsErrorAlert error={saveError} />
+      </div>}
     </div>
   );
 }

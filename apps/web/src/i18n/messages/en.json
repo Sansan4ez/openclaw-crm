@@ -105,6 +105,42 @@
   "notifications": {
     "unreadCount": "{count, plural, one {# unread notification} other {# unread notifications}}", "read": "Read", "unread": "Unread", "markAll": "Mark all read", "markRead": "Mark as read", "open": "Open notification", "empty": "No notifications", "emptyHint": "You're all caught up"
   },
+  "settings": {
+    "actions": "Actions", "add": "Add", "create": "Create", "created": "Created", "saved": "Saved", "dismiss": "Dismiss", "copy": "Copy", "copied": "Copied", "done": "Done",
+    "general": { "nav": "General", "title": "General settings", "slug": "Workspace slug", "slugHint": "The slug is used in URLs and cannot be changed.", "id": "Workspace ID" },
+    "members": { "title": "Members", "email": "Add member by email", "user": "User", "role": "Role", "roleFor": "Role for {name}", "joined": "Joined", "remove": "Remove member “{name}”", "empty": "No members yet" },
+    "objects": {
+      "title": "Objects", "empty": "No objects yet", "system": "System", "fieldName": "Field name", "fieldPlaceholder": "Attribute title", "slug": "Slug", "type": "Type", "emptyFields": "No attributes", "deleteField": "Delete field “{name}”",
+      "types": { "text": "Text", "number": "Number", "currency": "Currency", "date": "Date", "timestamp": "Date and time", "checkbox": "Checkbox", "select": "Selection", "status": "Status", "rating": "Rating", "email_address": "Email address", "phone_number": "Phone number", "domain": "Domain", "location": "Location", "personal_name": "Personal name", "record_reference": "Record reference", "actor_reference": "Actor reference", "interaction": "Interaction" }
+    },
+    "keys": {
+      "title": "API keys", "description": "Manage API keys for programmatic access. Keys use Bearer token authentication.", "name": "Name", "key": "API key", "lastUsed": "Last used", "neverUsed": "Never", "expires": "Expires {date}", "empty": "No API keys yet. Create one to get started.",
+      "createTitle": "Create API key", "createDescription": "Create a new API key for programmatic access to the CRM.", "namePlaceholder": "e.g. Claude Agent, CI pipeline", "scopes": "Access scopes",
+      "scopeLabels": { "read": "Read CRM data", "write": "Modify CRM data", "admin": "Manage workspace and members", "chat": "Use AI chat (tools also require CRM permissions)" },
+      "createdTitle": "API key created", "revealDescription": "Copy this key now. You won’t be able to see it again.", "revealWarning": "Store this key securely. Use it as a Bearer token: <code></code>", "copyKey": "Copy API key",
+      "revokeTitle": "Revoke API key", "revokeLabel": "Revoke API key “{name}”", "revokeConfirm": "Revoke “{name}”? Applications using this key will lose access immediately. This cannot be undone."
+    },
+    "ai": {
+      "title": "AI agent", "description": "Configure the AI assistant that can answer questions about your CRM data and take actions on your behalf.",
+      "disclosure": "When AI is enabled and used, OpenRouter and the selected model provider receive chat history, CRM schema and tool results, which may contain workspace data. Enable it only if your workspace permits sharing that data with these providers.",
+      "keyConfigured": "A workspace key is configured on the server.", "keyMissing": "Ask your deployment operator to provision a workspace key.",
+      "enable": "Enable AI in this workspace", "model": "Model", "test": "Test connection", "testing": "Testing connection…", "connected": "Connection successful"
+    },
+    "openclaw": {
+      "nav": "OpenClaw", "title": "OpenClaw integration", "description": "Generate a skill file to connect your CRM instance with <link>OpenClaw</link>. This lets OpenClaw agents interact with your CRM data.",
+      "configure": "Configure", "url": "Instance URL", "urlHint": "The URL where your OpenClaw CRM instance is accessible.", "noKeys": "No API keys found. <link>Create a key</link> first to use it with OpenClaw.", "keyHint": "OpenClaw uses this key to authenticate. You can create keys under <link>{section}</link>.",
+      "skill": "Skill file", "download": "Download", "config": "OpenClaw configuration", "configHint": "Add this to your <openclaw></openclaw> or <moltbot></moltbot> configuration file. Replace the placeholder with your actual API key.",
+      "install": "Install", "installHint": "After downloading {file}, install it in your OpenClaw skills directory:", "terminal": "Terminal", "quickStart": "Quick start:",
+      "stepDownload": "Download {file} above.", "stepPlace": "Place the file at <path></path>.", "stepConfig": "Add the configuration snippet to <file></file>.", "stepKey": "Set your actual API key in the configuration. You can create one under <link>{section}</link>.", "stepRestart": "Restart OpenClaw so the agent can connect to your CRM."
+    },
+    "errors": {
+      "loadWorkspace": "Could not load workspace settings.", "saveWorkspace": "Could not save workspace settings. Try again.",
+      "loadMembers": "Could not load workspace members.", "addMember": "Could not add the member. Try again.", "changeRole": "Could not change the member’s role. Try again.", "removeMember": "Could not remove the member. Try again.",
+      "loadObjects": "Could not load objects.", "loadAttributes": "Could not load attributes.", "addAttribute": "Could not add the field. Try again.", "deleteAttribute": "Could not delete the field. Try again.",
+      "loadKeys": "Could not load API keys.", "createKey": "Could not create the API key. Try again.", "revokeKey": "Could not revoke the API key. Try again.", "copy": "Could not copy to the clipboard. Try again.",
+      "loadAI": "Could not load AI settings.", "saveAI": "Could not save AI settings. Try again.", "invalidAI": "Select a valid model. To enable AI, make sure a workspace key is configured on the server.", "testNotConfigured": "Save AI as enabled and make sure a workspace key is configured on the server, then try again.", "testAI": "Could not connect to the AI provider. Check the configuration and try again."
+    }
+  },
   "sorting": {
     "title": "Sort", "first": "Sort by", "then": "Then by", "field": "Sort field", "asc": "Ascending", "desc": "Descending", "remove": "Remove sort",
     "empty": "No sorts applied. Records are sorted by creation date.", "add": "Add sort"
