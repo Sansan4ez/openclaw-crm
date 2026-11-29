@@ -27,6 +27,7 @@ jobs:
         with:
           node-version: 22
       - run: corepack enable && pnpm install --frozen-lockfile
+      - run: pnpm --filter @openclaw-crm/mcp test
       - run: pnpm --filter @openclaw-crm/web db:migrate
       - run: |
           pnpm --filter @openclaw-crm/web exec next dev --port 55301 > "$RUNNER_TEMP/next-security.log" 2>&1 &
@@ -44,7 +45,7 @@ jobs:
         run: |
           node --import tsx --experimental-test-module-mocks --test \
             e2e/security-*.test.ts e2e/record-query-policy.test.ts \
-            e2e/record-reference-isolation.test.ts e2e/chat-pending-state.test.ts
+            e2e/record-reference-isolation.test.ts e2e/chat-pending-state.test.ts e2e/mcp-parity.test.mts
       - run: pnpm --filter @openclaw-crm/web exec playwright install --with-deps chromium
       - name: Verify default and consent-gated network traffic
         env:

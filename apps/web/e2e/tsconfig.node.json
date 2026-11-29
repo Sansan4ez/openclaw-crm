@@ -1,4 +1,5 @@
 {
   "extends": "../tsconfig.json",
-  "compilerOptions": { "jsx": "react-jsx" }
+  "compilerOptions": { "jsx": "react-jsx", "allowImportingTsExtensions": true },
+  "include": ["../next-env.d.ts", "../**/*.ts", "../**/*.tsx", "./*.mts"]
 }
