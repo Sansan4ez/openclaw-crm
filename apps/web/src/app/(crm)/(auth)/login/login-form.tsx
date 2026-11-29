@@ -4,14 +4,19 @@ import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { signIn } from "@/lib/auth-client";
+import { useTranslations } from "next-intl";
+import { LocaleSwitcher } from "@/components/layout/locale-switcher";
+
+type LoginError = "credentials" | "retry";
 
 function LoginForm() {
+  const t = useTranslations("auth.login");
   const router = useRouter();
   const searchParams = useSearchParams();
   const redirectTo = searchParams.get("redirect") || "/home";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<LoginError | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function handlePostLogin() {
@@ -51,7 +56,7 @@ function LoginForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setError("");
+    setError(null);
     setLoading(true);
 
     try {
@@ -61,12 +66,12 @@ function LoginForm() {
       });
 
       if (result.error) {
-        setError(result.error.message || "Invalid email or password");
+        setError(result.error.code === "INVALID_EMAIL_OR_PASSWORD" || result.error.status === 401 ? "credentials" : "retry");
       } else {
         await handlePostLogin();
       }
     } catch {
-      setError("Something went wrong. Please try again.");
+      setError("retry");
     } finally {
       setLoading(false);
     }
@@ -74,22 +79,21 @@ function LoginForm() {
 
   return (
     <div className="rounded-2xl border border-foreground/[0.06] dark:border-white/[0.06] bg-foreground/[0.015] dark:bg-white/[0.02] px-8 py-8">
+      <div className="mb-3 flex justify-end"><LocaleSwitcher /></div>
       <div className="text-center mb-6">
-        <h1 className="text-title-4">Welcome back</h1>
-        <p className="text-body-sm text-muted-foreground/70 mt-1.5">
-          Sign in to your account
-        </p>
+        <h1 className="text-title-4">{t("title")}</h1>
+        <p className="text-body-sm text-muted-foreground/70 mt-1.5">{t("description")}</p>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
-          <div className="rounded-xl bg-destructive/10 px-4 py-2.5 text-[13px] text-destructive">
-            {error}
+          <div role="alert" className="rounded-xl bg-destructive/10 px-4 py-2.5 text-[13px] text-destructive">
+            {t(`errors.${error}`)}
           </div>
         )}
         <div className="space-y-1.5">
           <label htmlFor="email" className="text-label text-muted-foreground">
-            Email
+            {t("email")}
           </label>
           <input
             id="email"
@@ -106,12 +110,12 @@ function LoginForm() {
             htmlFor="password"
             className="text-label text-muted-foreground"
           >
-            Password
+            {t("password")}
           </label>
           <input
             id="password"
             type="password"
-            placeholder="Enter your password"
+            placeholder={t("passwordPlaceholder")}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -123,24 +127,20 @@ function LoginForm() {
           disabled={loading}
           className="w-full rounded-full bg-foreground py-2.5 text-[13px] font-medium text-background shadow-[0_1px_4px_rgba(0,0,0,0.1),0_0px_1px_rgba(0,0,0,0.06)] transition-all hover:opacity-80 hover:shadow-[0_2px_8px_rgba(0,0,0,0.15)] disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {loading ? "Signing in..." : "Sign in"}
+          {t(loading ? "signingIn" : "submit")}
         </button>
       </form>
 
       <p className="mt-6 text-center text-[13px] text-muted-foreground/60">
-        Don&apos;t have an account?{" "}
-        <Link
-          href="/register"
-          className="text-foreground transition-colors hover:underline"
-        >
-          Sign up
-        </Link>
+        {t.rich("signUpPrompt", {
+          link: (label) => <Link href="/register" className="text-foreground transition-colors hover:underline">{label}</Link>,
+        })}
       </p>
     </div>
   );
 }
 
-export default function LoginPage() {
+export default function LoginPageForm() {
   return (
     <Suspense>
       <LoginForm />

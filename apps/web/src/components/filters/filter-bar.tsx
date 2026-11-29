@@ -2,7 +2,8 @@
 
 import type { FilterCondition, FilterGroup } from "@openclaw-crm/shared";
 import type { AttributeType } from "@openclaw-crm/shared";
-import { OPERATOR_LABELS } from "@/lib/filter-utils";
+import { useTranslations } from "next-intl";
+import { useRecordFormats } from "@/i18n/record-formats";
 import { Badge } from "@/components/ui/badge";
 import { X } from "lucide-react";
 
@@ -28,6 +29,9 @@ export function FilterBar({
   onRemoveCondition,
   onClearAll,
 }: FilterBarProps) {
+  const t = useTranslations("filters");
+  const common = useTranslations("common");
+  const format = useRecordFormats();
   if (!filter.conditions || filter.conditions.length === 0) return null;
 
   return (
@@ -38,7 +42,7 @@ export function FilterBar({
         const attr = attributes.find((a) => a.slug === condition.attribute);
         if (!attr) return null;
 
-        const displayValue = formatFilterValue(condition, attr);
+        const displayValue = formatFilterValue(condition, attr, format, common);
 
         return (
           <Badge
@@ -48,15 +52,16 @@ export function FilterBar({
           >
             {index > 0 && (
               <span className="text-muted-foreground uppercase text-[10px] mr-1">
-                {filter.operator}
+                {t(filter.operator)}
               </span>
             )}
             <span className="text-muted-foreground">{attr.title}</span>
-            <span>{OPERATOR_LABELS[condition.operator]}</span>
+            <span>{t(`operators.${condition.operator}`)}</span>
             {displayValue && (
               <span className="font-medium">{displayValue}</span>
             )}
             <button
+              aria-label={t("remove")}
               onClick={(e) => {
                 e.stopPropagation();
                 onRemoveCondition(index);
@@ -74,7 +79,7 @@ export function FilterBar({
           onClick={onClearAll}
           className="text-xs text-muted-foreground hover:text-foreground ml-1"
         >
-          Clear all
+          {t("clearAll")}
         </button>
       )}
     </div>
@@ -83,7 +88,9 @@ export function FilterBar({
 
 function formatFilterValue(
   condition: FilterCondition,
-  attr: AttributeDef
+  attr: AttributeDef,
+  format: ReturnType<typeof useRecordFormats>,
+  label: (key: "yes" | "no") => string,
 ): string {
   if (
     condition.operator === "is_empty" ||
@@ -107,8 +114,10 @@ function formatFilterValue(
   }
 
   if (attr.type === "checkbox") {
-    return value === true ? "Yes" : "No";
+    return label(value === true ? "yes" : "no");
   }
+  if (attr.type === "date" || attr.type === "timestamp") return format.date(value);
+  if (typeof value === "number") return format.number(value);
 
   if (Array.isArray(value)) {
     return value.join(", ");

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo } from "react";
+import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import {
   useReactTable,
@@ -11,7 +12,6 @@ import {
 import type { AttributeType } from "@openclaw-crm/shared";
 import { AttributeCell } from "./attribute-cell";
 import { AttributeEditor } from "./attribute-editor";
-import { cn } from "@/lib/utils";
 import { Plus, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -49,6 +49,7 @@ export function RecordTable({
   onCreateRecord,
   objectSlug,
 }: RecordTableProps) {
+  const t = useTranslations("records");
   const router = useRouter();
   const [editingCell, setEditingCell] = useState<{ rowId: string; colId: string } | null>(null);
 
@@ -60,6 +61,7 @@ export function RecordTable({
       size: 40,
       cell: ({ row }) => (
         <button
+          aria-label={t("openRecord")}
           onClick={() => router.push(`/objects/${objectSlug}/${row.original.id}`)}
           className="flex items-center justify-center opacity-0 group-hover/row:opacity-100 transition-opacity"
         >
@@ -115,7 +117,7 @@ export function RecordTable({
     }));
 
     return [openCol, ...attrCols];
-  }, [attributes, editingCell, onUpdateRecord, objectSlug, router]);
+  }, [attributes, editingCell, onUpdateRecord, objectSlug, router, t]);
 
   const table = useReactTable({
     data: records,
@@ -163,10 +165,10 @@ export function RecordTable({
             {records.length === 0 && (
               <tr>
                 <td
-                  colSpan={attributes.length}
+                  colSpan={columns.length}
                   className="h-32 text-center text-muted-foreground"
                 >
-                  No records yet. Click the button below to create one.
+                  {t("emptyTable")}
                 </td>
               </tr>
             )}
@@ -183,7 +185,7 @@ export function RecordTable({
           className="text-muted-foreground hover:text-foreground"
         >
           <Plus className="mr-1 h-4 w-4" />
-          New record
+          {t("newRecord")}
         </Button>
       </div>
     </div>

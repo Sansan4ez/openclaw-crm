@@ -1,13 +1,12 @@
 "use client";
 
-import { useState } from "react";
 import type { FilterCondition, FilterGroup } from "@openclaw-crm/shared";
 import type { AttributeType } from "@openclaw-crm/shared";
-import { getOperatorsForType, OPERATOR_LABELS } from "@/lib/filter-utils";
+import { getOperatorsForType } from "@/lib/filter-utils";
+import { useTranslations } from "next-intl";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Plus, Trash2, X } from "lucide-react";
-import { cn } from "@/lib/utils";
 
 // ─── Types ───────────────────────────────────────────────────────────
 
@@ -35,6 +34,8 @@ export function FilterBuilder({
   onChange,
   onClose,
 }: FilterBuilderProps) {
+  const t = useTranslations("filters");
+  const common = useTranslations("common");
   // Only show filterable attributes
   const filterableAttrs = attributes.filter(
     (a) => a.type !== "interaction"
@@ -88,10 +89,10 @@ export function FilterBuilder({
   }
 
   return (
-    <div className="w-[480px] space-y-3">
+    <div className="w-[min(480px,calc(100vw-3rem))] space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="text-sm font-medium">Filters</h3>
-        <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
+        <h3 className="text-sm font-medium">{t("title")}</h3>
+        <button aria-label={common("close")} onClick={onClose} className="text-muted-foreground hover:text-foreground">
           <X className="h-4 w-4" />
         </button>
       </div>
@@ -107,23 +108,24 @@ export function FilterBuilder({
             );
 
             return (
-              <div key={index} className="flex items-center gap-2">
+              <div key={index} className="flex flex-wrap items-center gap-2">
                 {/* AND/OR toggle for 2nd+ condition */}
                 {index === 0 ? (
                   <span className="w-12 shrink-0 text-xs text-muted-foreground text-right">
-                    Where
+                    {t("where")}
                   </span>
                 ) : (
                   <button
                     onClick={toggleOperator}
                     className="w-12 shrink-0 text-xs font-medium text-primary hover:text-primary/80 text-right uppercase"
                   >
-                    {filter.operator}
+                    {t(filter.operator)}
                   </button>
                 )}
 
                 {/* Attribute select */}
                 <select
+                  aria-label={t("field")}
                   value={condition.attribute}
                   onChange={(e) =>
                     updateCondition(index, { attribute: e.target.value })
@@ -139,6 +141,7 @@ export function FilterBuilder({
 
                 {/* Operator select */}
                 <select
+                  aria-label={t("operator")}
                   value={condition.operator}
                   onChange={(e) =>
                     updateCondition(index, {
@@ -150,7 +153,7 @@ export function FilterBuilder({
                   {attr &&
                     getOperatorsForType(attr.type).map((op) => (
                       <option key={op} value={op}>
-                        {OPERATOR_LABELS[op]}
+                        {t(`operators.${op}`)}
                       </option>
                     ))}
                 </select>
@@ -167,6 +170,7 @@ export function FilterBuilder({
 
                 {/* Remove button */}
                 <button
+                  aria-label={t("remove")}
                   onClick={() => removeCondition(index)}
                   className="shrink-0 text-muted-foreground hover:text-destructive"
                 >
@@ -180,13 +184,13 @@ export function FilterBuilder({
 
       {filter.conditions.length === 0 && (
         <p className="text-xs text-muted-foreground py-2">
-          No filters applied. Add a filter to narrow down records.
+          {t("empty")}
         </p>
       )}
 
       <Button variant="ghost" size="sm" onClick={addCondition} className="text-xs">
         <Plus className="mr-1 h-3.5 w-3.5" />
-        Add filter
+        {t("add")}
       </Button>
     </div>
   );
@@ -203,17 +207,20 @@ function FilterValueInput({
   value: unknown;
   onChange: (val: unknown) => void;
 }) {
+  const t = useTranslations("filters");
+  const common = useTranslations("common");
   if (!attribute) return null;
 
   // Select/status: dropdown of options
   if (attribute.type === "select" && attribute.options) {
     return (
       <select
+        aria-label={t("value")}
         value={(value as string) || ""}
         onChange={(e) => onChange(e.target.value)}
         className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-xs min-w-[100px]"
       >
-        <option value="">Select...</option>
+        <option value="">{common("select")}</option>
         {attribute.options.map((opt) => (
           <option key={opt.id} value={opt.id}>
             {opt.title}
@@ -226,11 +233,12 @@ function FilterValueInput({
   if (attribute.type === "status" && attribute.statuses) {
     return (
       <select
+        aria-label={t("value")}
         value={(value as string) || ""}
         onChange={(e) => onChange(e.target.value)}
         className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-xs min-w-[100px]"
       >
-        <option value="">Select...</option>
+        <option value="">{common("select")}</option>
         {attribute.statuses.map((s) => (
           <option key={s.id} value={s.id}>
             {s.title}
@@ -244,13 +252,14 @@ function FilterValueInput({
   if (attribute.type === "checkbox") {
     return (
       <select
+        aria-label={t("value")}
         value={String(value ?? "")}
-        onChange={(e) => onChange(e.target.value === "true")}
+        onChange={(e) => onChange(e.target.value === "" ? "" : e.target.value === "true")}
         className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-xs min-w-[80px]"
       >
-        <option value="">Select...</option>
-        <option value="true">Yes</option>
-        <option value="false">No</option>
+        <option value="">{common("select")}</option>
+        <option value="true">{common("yes")}</option>
+        <option value="false">{common("no")}</option>
       </select>
     );
   }
@@ -264,10 +273,11 @@ function FilterValueInput({
     return (
       <Input
         type="number"
+        aria-label={t("value")}
         value={String(value ?? "")}
         onChange={(e) => onChange(e.target.value ? Number(e.target.value) : "")}
         className="h-8 flex-1 text-xs min-w-[80px]"
-        placeholder="Value"
+        placeholder={t("value")}
       />
     );
   }
@@ -277,6 +287,7 @@ function FilterValueInput({
     return (
       <Input
         type="date"
+        aria-label={t("value")}
         value={String(value ?? "")}
         onChange={(e) => onChange(e.target.value)}
         className="h-8 flex-1 text-xs min-w-[120px]"
@@ -288,10 +299,11 @@ function FilterValueInput({
   return (
     <Input
       type="text"
+      aria-label={t("value")}
       value={String(value ?? "")}
       onChange={(e) => onChange(e.target.value)}
       className="h-8 flex-1 text-xs min-w-[100px]"
-      placeholder="Value"
+      placeholder={t("value")}
     />
   );
 }

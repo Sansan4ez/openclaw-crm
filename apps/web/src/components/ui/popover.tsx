@@ -9,6 +9,7 @@ interface PopoverProps {
   trigger: React.ReactNode;
   children: React.ReactNode;
   align?: "start" | "end";
+  positionRelativeToTrigger?: boolean;
   className?: string;
 }
 
@@ -18,6 +19,7 @@ export function Popover({
   trigger,
   children,
   align = "start",
+  positionRelativeToTrigger = true,
   className,
 }: PopoverProps) {
   const ref = React.useRef<HTMLDivElement>(null);
@@ -28,14 +30,21 @@ export function Popover({
         onOpenChange(false);
       }
     }
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") onOpenChange(false);
+    }
     if (open) {
       document.addEventListener("mousedown", handleClick);
-      return () => document.removeEventListener("mousedown", handleClick);
+      document.addEventListener("keydown", handleEscape);
+      return () => {
+        document.removeEventListener("mousedown", handleClick);
+        document.removeEventListener("keydown", handleEscape);
+      };
     }
   }, [open, onOpenChange]);
 
   return (
-    <div ref={ref} className="relative inline-block">
+    <div ref={ref} className={cn("inline-block", positionRelativeToTrigger && "relative")}>
       <div onClick={() => onOpenChange(!open)}>{trigger}</div>
       {open && (
         <div

@@ -4,6 +4,8 @@ import type { AttributeType } from "@openclaw-crm/shared";
 import { Badge } from "@/components/ui/badge";
 import { Check, X, Star, ExternalLink } from "lucide-react";
 import { extractPersonalName } from "@/lib/display-name";
+import { useFormatter, useTranslations } from "next-intl";
+import { formatTimestamp, readMoney, useBrowserTimeZone, useRecordFormats } from "@/i18n/record-formats";
 
 interface AttributeCellProps {
   type: AttributeType;
@@ -13,6 +15,9 @@ interface AttributeCellProps {
 }
 
 export function AttributeCell({ type, value, options, statuses }: AttributeCellProps) {
+  const t = useTranslations("records");
+  const common = useTranslations("common");
+  const format = useRecordFormats();
   if (value === null || value === undefined) {
     return <span className="text-muted-foreground/50">—</span>;
   }
@@ -53,33 +58,25 @@ export function AttributeCell({ type, value, options, statuses }: AttributeCellP
           </span>
         );
       }
-      return <span>{num.toLocaleString()}</span>;
+      return <span>{format.number(num)}</span>;
     }
 
     case "currency": {
-      const cv = value as { amount?: number; currencyCode?: string };
-      if (!cv?.amount && cv?.amount !== 0) return <span className="text-muted-foreground/50">—</span>;
-      return (
-        <span>
-          {new Intl.NumberFormat("en-US", {
-            style: "currency",
-            currency: cv.currencyCode || "USD",
-          }).format(cv.amount)}
-        </span>
-      );
+      const money = readMoney(value);
+      return money ? <span>{format.money(money)}</span> : <span className="text-muted-foreground/50">—</span>;
     }
 
     case "date":
-      return <span>{new Date(value as string).toLocaleDateString()}</span>;
+      return <span>{format.date(value)}</span>;
 
     case "timestamp":
-      return <span>{new Date(value as string).toLocaleString()}</span>;
+      return <TimestampCell value={value} />;
 
     case "checkbox":
       return value ? (
-        <Check className="h-4 w-4 text-green-500" />
+        <Check role="img" aria-label={common("yes")} className="h-4 w-4 text-green-500" />
       ) : (
-        <X className="h-4 w-4 text-muted-foreground/40" />
+        <X role="img" aria-label={common("no")} className="h-4 w-4 text-muted-foreground/40" />
       );
 
     case "select": {
@@ -133,7 +130,7 @@ export function AttributeCell({ type, value, options, statuses }: AttributeCellP
           <span className="flex flex-wrap gap-1">
             {refs.map((ref, i) => (
               <Badge key={i} variant="secondary" className="text-xs font-normal">
-                {ref.displayName || "Unnamed"}
+                {ref.displayName || t("unnamed")}
               </Badge>
             ))}
           </span>
@@ -151,9 +148,15 @@ export function AttributeCell({ type, value, options, statuses }: AttributeCellP
       return <span>{String(value)}</span>;
 
     case "interaction":
-      return <span className="text-muted-foreground">Interaction</span>;
+      return <span className="text-muted-foreground">{t("interaction")}</span>;
 
     default:
       return <span>{String(value)}</span>;
   }
+}
+
+function TimestampCell({ value }: { value: unknown }) {
+  const format = useFormatter();
+  const timeZone = useBrowserTimeZone();
+  return <span>{formatTimestamp(format, value, timeZone)}</span>;
 }

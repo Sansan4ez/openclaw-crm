@@ -1,11 +1,13 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
+import { getTranslations } from "next-intl/server";
 
-export default function AuthLayout({
+export default async function AuthLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const t = await getTranslations("auth");
   return (
     <div className="relative flex min-h-screen items-center justify-center bg-background">
       {/* Landing-tint gradient for visual continuity */}
@@ -34,7 +36,7 @@ export default function AuthLayout({
             className="inline-flex items-center gap-1.5 text-[13px] text-muted-foreground/60 transition-colors hover:text-foreground"
           >
             <ArrowLeft className="h-3 w-3" />
-            Back to home
+            {t("backHome")}
           </Link>
         </div>
       </div>
