@@ -104,8 +104,137 @@ test("MCP delegates scopes, workspace isolation, demotion, expiry and revocation
   await denied(admin, "PATCH", "workspace", "rename_workspace", { name: "Denied" }, 403, { name: "Denied" });
   assert.deepEqual((await reader.tool("get_record", record)).structuredContent, { ...record, ...changed });
   assert.deepEqual((await writer.tool("update_record", { ...record, ...create })).structuredContent, { ...record, ...create });
+  async function succeeded(caller: typeof reader, name: string, args: Record<string, unknown>) {
+    const tool = await caller.tool(name, args);
+    assert.notEqual(tool.isError, true, `${name}: ${JSON.stringify(tool.structuredContent)}`);
+    assert.ok(tool.structuredContent);
+    assert.deepEqual(tool.content, [{ type: "text", text: JSON.stringify(tool.structuredContent) }]);
+    return tool.structuredContent;
+  }
+  async function restData(path: string) {
+    const response = await reader.rest("GET", path);
+    assert.equal(response.status, 200, path);
+    return (await response.json()).data;
+  }
+  const noteShape = ({ id, ...note }: { id: string }) => ({ ...note, note_id: id });
+  const taskShape = ({ id, ...task }: { id: string }) => ({ ...task, task_id: id });
+  const notesPath = `${recordPath}/notes`;
+  const tasksPath = `${recordPath}/tasks`;
+  const otherRecord = await succeeded(other, "create_record", { ...object, values: { name: "Other workspace" } });
+  const otherRecordId = z.string().parse(otherRecord.record_id);
+
+  await t.test("notes: record scope, pagination, rich-text preservation and exact deletion", async () => {
+    assert.deepEqual(await succeeded(reader, "list_record_notes", record), { notes: [] });
+    assert.deepEqual(await succeeded(reader, "list_notes", {}), { notes: [], pagination: { limit: 50, offset: 0, total: 0 } });
+    await denied(other, "GET", notesPath, "list_record_notes", record, 404);
+    await denied(writer, "GET", notesPath, "list_record_notes", record, 403);
+    await denied(admin, "GET", "notes", "list_notes", {}, 403);
+    const text = " <b>Literal</b> \r\n\r\nNext paragraph";
+    const content = { type: "doc", content: [
+      { type: "paragraph", content: [{ type: "text", text: " <b>Literal</b> " }] },
+      { type: "paragraph" }, { type: "paragraph", content: [{ type: "text", text: "Next paragraph" }] },
+    ] };
+    const input = { ...record, title: "Call outcome", text };
+    const noteBody = { title: input.title, content };
+    await denied(reader, "POST", notesPath, "create_note", input, 403, noteBody);
+    await denied(admin, "POST", notesPath, "create_note", input, 403, noteBody);
+    await denied(other, "POST", notesPath, "create_note", input, 404, noteBody);
+    const note = await succeeded(writer, "create_note", input);
+    assert.deepEqual(note.content, content);
+    const noteId = z.string().parse(note.note_id);
+    const args = { note_id: noteId };
+    const path = `notes/${noteId}`;
+    assert.deepEqual(note, noteShape(await restData(path)));
+    assert.deepEqual(await succeeded(reader, "list_record_notes", record), { notes: [note] });
+    const page = await restData("notes?limit=1&offset=0");
+    assert.deepEqual(await succeeded(reader, "list_notes", { limit: 1 }), { ...page, notes: page.notes.map(noteShape) });
+    assert.deepEqual(await succeeded(reader, "list_notes", { limit: 1, offset: 1 }), {
+      notes: [], pagination: { limit: 1, offset: 1, total: 1 },
+    });
+    await denied(other, "GET", path, "get_note", args, 404);
+    await denied(other, "PATCH", path, "update_note", { ...args, title: "Foreign" }, 404, { title: "Foreign" });
+    assert.deepEqual(await succeeded(reader, "get_note", args), note);
+    const rich = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Important", marks: [{ type: "bold" }] }] }] };
+    assert.equal((await writer.rest("PATCH", path, { content: rich })).status, 200);
+    const renamed = await succeeded(writer, "update_note", { ...args, title: "Renamed" });
+    assert.equal(renamed.title, "Renamed");
+    assert.deepEqual(renamed.content, rich);
+    const replacement = await succeeded(writer, "update_note", { ...args, text: "Replacement" });
+    assert.equal(replacement.title, "Renamed");
+    assert.deepEqual(replacement.content, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Replacement" }] }] });
+    assert.deepEqual(await succeeded(reader, "get_note", args), noteShape(await restData(path)));
+    await denied(reader, "DELETE", path, "delete_note", args, 403);
+    await denied(admin, "DELETE", path, "delete_note", args, 403);
+    await denied(other, "DELETE", path, "delete_note", args, 404);
+    assert.deepEqual(await succeeded(writer, "delete_note", args), { deleted: true });
+    await denied(writer, "DELETE", path, "delete_note", args, 404);
+    await denied(reader, "GET", path, "get_note", args, 404);
+    assert.deepEqual(await succeeded(reader, "list_record_notes", record), { notes: [] });
+  });
+
+  await t.test("tasks: scopes, deadlines, atomic links, completion and exact deletion", async () => {
+    assert.deepEqual(await succeeded(reader, "list_record_tasks", record), { tasks: [] });
+    assert.deepEqual(await succeeded(reader, "list_tasks", {}), { tasks: [], pagination: { limit: 50, offset: 0, total: 0 } });
+    await denied(other, "GET", tasksPath, "list_record_tasks", record, 404);
+    await denied(writer, "GET", "tasks", "list_tasks", {}, 403);
+    await denied(admin, "GET", "tasks", "list_tasks", {}, 403);
+    const common = { content: "Follow up", deadline: "2027-03-01T09:00:00+03:00" };
+    const input = { ...common, record_ids: [id], assignee_ids: [userIds[0]] };
+    const body = { ...common, recordIds: [id], assigneeIds: [userIds[0]] };
+    await denied(reader, "POST", "tasks", "create_task", input, 403, body);
+    await denied(admin, "POST", "tasks", "create_task", input, 403, body);
+    await denied(writer, "POST", "tasks", "create_task", { ...input, record_ids: [id, otherRecordId] }, 404,
+      { ...body, recordIds: [id, otherRecordId] });
+    await denied(writer, "POST", "tasks", "create_task", { ...input, assignee_ids: [userIds[1]] }, 404,
+      { ...body, assigneeIds: [userIds[1]] });
+    assert.equal((await restData("tasks?showCompleted=true")).pagination.total, 0);
+    const task = await succeeded(writer, "create_task", input);
+    const taskId = z.string().parse(task.task_id);
+    const args = { task_id: taskId };
+    const path = `tasks/${taskId}`;
+    assert.equal(task.deadline, "2027-03-01T06:00:00.000Z");
+    assert.deepEqual(task.linkedRecords, [{ id, displayName: needle, objectSlug: slug }]);
+    assert.deepEqual(task.assignees, [{ id: userIds[0], name: "MCP fixture", email: `${userIds[0]}@example.test` }]);
+    assert.deepEqual(await succeeded(reader, "list_record_tasks", record), { tasks: [task] });
+    assert.deepEqual(await succeeded(reader, "list_tasks", { limit: 1, offset: 1 }), {
+      tasks: [], pagination: { limit: 1, offset: 1, total: 1 },
+    });
+    await denied(other, "PATCH", path, "update_task", { ...args, content: "Foreign" }, 404, { content: "Foreign" });
+    await denied(writer, "PATCH", path, "update_task", { ...args, content: "No partial update", record_ids: [otherRecordId] }, 404,
+      { content: "No partial update", recordIds: [otherRecordId] });
+    await denied(writer, "PATCH", path, "update_task", { ...args, deadline: null, assignee_ids: [userIds[1]] }, 404,
+      { deadline: null, assigneeIds: [userIds[1]] });
+    assert.deepEqual(await succeeded(reader, "list_record_tasks", record), { tasks: [task] });
+    const completed = await succeeded(writer, "update_task", { ...args, is_completed: true });
+    assert.equal(completed.isCompleted, true);
+    assert.equal(completed.deadline, task.deadline);
+    assert.deepEqual(completed.linkedRecords, task.linkedRecords);
+    assert.deepEqual(completed.assignees, task.assignees);
+    assert.deepEqual(await succeeded(reader, "list_record_tasks", record), { tasks: [completed] });
+    assert.deepEqual(await succeeded(reader, "list_tasks", { show_completed: false }), { tasks: [], pagination: { limit: 50, offset: 0, total: 0 } });
+    const open = await succeeded(writer, "create_task", { content: "Another follow-up" });
+    const page = await restData("tasks?showCompleted=true&limit=2");
+    assert.deepEqual(await succeeded(reader, "list_tasks", { show_completed: true, limit: 2 }), { ...page, tasks: [completed, open] });
+    assert.deepEqual(page.tasks.map(taskShape), [completed, open]);
+    const reopened = await succeeded(writer, "update_task", { ...args, is_completed: false, deadline: null, record_ids: [], assignee_ids: [] });
+    assert.equal(reopened.isCompleted, false);
+    assert.equal(reopened.completedAt, null);
+    assert.equal(reopened.deadline, null);
+    assert.deepEqual(reopened.linkedRecords, []);
+    assert.deepEqual(reopened.assignees, []);
+    assert.deepEqual(await succeeded(reader, "list_record_tasks", record), { tasks: [] });
+    await denied(reader, "DELETE", path, "delete_task", args, 403);
+    await denied(admin, "DELETE", path, "delete_task", args, 403);
+    await denied(other, "DELETE", path, "delete_task", args, 404);
+    assert.deepEqual(await succeeded(writer, "delete_task", args), { deleted: true });
+    await denied(writer, "DELETE", path, "delete_task", args, 404);
+    assert.deepEqual(await succeeded(reader, "list_tasks", { show_completed: true }), { tasks: [open], pagination: { limit: 50, offset: 0, total: 1 } });
+  });
+
   assert.ok(await revokeApiKey(reader.id, workspaceIds[0]));
   await denied(reader, "GET", recordPath, "get_record", record, 401);
+  await denied(reader, "GET", "notes", "list_notes", {}, 401);
+  await denied(reader, "GET", "tasks", "list_tasks", {}, 401);
   await db.update(apiKeys).set({ expiresAt: new Date(Date.now() - 60_000) }).where(eq(apiKeys.id, writer.id));
   await denied(writer, "PATCH", recordPath, "update_record", { ...record, ...changed }, 401, changed);
 });
