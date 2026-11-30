@@ -19,8 +19,9 @@ test("both configured modes use one target and preserve read, confirmation, and 
   const { POST: complete } = await import("@/app/api/v1/chat/completions/route");
   const { POST: confirm } = await import("@/app/api/v1/chat/tool-confirm/route");
   const { GET: history } = await import("@/app/api/v1/chat/conversations/[conversationId]/route");
-  const { updateAISettings } = await import("@/services/ai-settings");
-  const { createConversation, getConversation } = await import("@/services/ai-chat");
+  const { getAIConfig, updateAISettings } = await import("@/services/ai-settings");
+  const { createConversation, generateTitle, getConversation } = await import("@/services/ai-chat");
+  const { chatStream } = await import("@/services/chat-stream");
   const { createRecord, getRecord } = await import("@/services/records");
   t.after(() => db.$client.end());
 
@@ -33,7 +34,8 @@ test("both configured modes use one target and preserve read, confirmation, and 
     const ctx = { workspaceId, userId };
     const cookie = headers.getSetCookie()[0].split(";")[0];
     const secretRef = `OPENROUTER_KEY_${createHash("sha256").update(workspaceId).digest("hex").toUpperCase()}`;
-    const envNames = ["OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_API_MODE", secretRef];
+    const providerEnv = ["OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_API_MODE", "OPENAI_CHAT_TOKEN_LIMIT_FIELD"];
+    const envNames = [...providerEnv, "CRM_AI_PROVIDER_REVISION", secretRef];
     const original = envNames.map((name) => process.env[name]);
     t.after(async () => {
       for (const [i, name] of envNames.entries()) {
@@ -75,11 +77,14 @@ test("both configured modes use one target and preserve read, confirmation, and 
       return text.split("\n").filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
     }
 
-    for (const name of envNames.slice(0, 3)) delete process.env[name];
+    for (const name of providerEnv) delete process.env[name];
+    delete process.env.CRM_AI_PROVIDER_REVISION;
     process.env[secretRef] = "legacy-fixture";
     assert.equal((await updateAISettings(workspaceId, { model: "legacy/fixture", enabled: true })).status, "ok");
     const base = "https://proxy.example/crm/v1";
     process.env.OPENAI_BASE_URL = `${base}/`;
+    process.env.CRM_AI_PROVIDER_REVISION = "r1";
+    if (mode === "chat_completions") process.env.OPENAI_CHAT_TOKEN_LIMIT_FIELD = "max_tokens";
     let streams = 0;
     let requests = 0;
     let lastCall: string;
@@ -94,6 +99,8 @@ test("both configured modes use one target and preserve read, confirmation, and 
       const responses = activeMode === "responses";
       const output = (text: string) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text }] });
       if (!body.stream) {
+        assert.equal(responses ? body.max_output_tokens : body.max_tokens, 128);
+        assert.equal(body.max_completion_tokens, undefined);
         const text = JSON.stringify(body).includes("very short title") ? "Fixture title" : "Hello";
         return Response.json(responses ? { output: [output(text)] } : { choices: [{ message: { content: text } }] });
       }
@@ -147,6 +154,15 @@ test("both configured modes use one target and preserve read, confirmation, and 
     for (const model of ["", "too many words", "x\u0000y", "x".repeat(161)]) assert.equal((await activation(initial.provider.id, model)).status, 400);
     assert.equal((await activation(initial.provider.id)).status, 200);
     assert.equal((await readSettings()).model, "fixture-alias");
+    const inFlight = await getAIConfig(workspaceId);
+    assert.ok(inFlight);
+    assert.equal((await updateAISettings(workspaceId, { model: inFlight.model, enabled: false, providerId: initial.provider.id })).status, "ok");
+    // Disable after the first turn captures its config, before either request is sent.
+    assert.equal(await generateTitle(workspaceId, inFlight, "First message"), null);
+    const blocked = chatStream(inFlight, conv.id, { ...ctx, authMethod: "cookie", workspaceRole: "admin" });
+    assert.match(await blocked.text(), /"type":"error"/);
+    assert.equal(requests, 0);
+    assert.equal((await activation(initial.provider.id)).status, 200);
     assert.deepEqual((await (await testConnection(request("ai-settings/test", "POST"))).json()).data, { success: true });
     assert.equal((await getRecord(object.id, record.id))?.values.name, "Before");
     const first = await readStream(await ask());
@@ -173,17 +189,29 @@ test("both configured modes use one target and preserve read, confirmation, and 
     const stale = (await readStream(await ask())).find((event) => event.type === "tool_call_pending");
     assert.ok(stale);
     process.env.OPENAI_BASE_URL = "https://other.example/v1";
+    process.env.CRM_AI_PROVIDER_REVISION = "r2";
     assert.equal((await ask()).status, 400);
+    // No workspace setting was saved on B. Returning to A is still a new deployment revision.
     process.env.OPENAI_BASE_URL = base;
-    process.env.OPENAI_API_MODE = mode === "responses" ? "chat_completions" : "responses";
+    process.env.CRM_AI_PROVIDER_REVISION = "r3";
     assert.equal((await ask()).status, 400);
+    assert.equal((await testConnection(request("ai-settings/test", "POST"))).status, 400);
     assert.equal((await activation(initial.provider.id)).status, 400);
+    assert.equal((await decide(stale, true)).status, 400);
     assert.equal((await activation((await readSettings()).provider.id)).status, 200);
     assert.equal((await decide(stale, true)).status, 400);
     assert.equal((await decide(stale, false)).headers.get("content-type")?.startsWith("application/json"), true);
     assert.deepEqual(await getRecord(object.id, record.id), stored);
     assert.equal(provider.mock.callCount(), 7);
-    for (const name of envNames.slice(0, 3)) delete process.env[name];
-    assert.equal((await readSettings()).enabled, false); // Switching back also requires explicit consent.
+
+    process.env.OPENAI_API_MODE = mode === "responses" ? "chat_completions" : "responses";
+    delete process.env.OPENAI_CHAT_TOKEN_LIMIT_FIELD;
+    process.env.CRM_AI_PROVIDER_REVISION = "r4";
+    assert.equal((await ask()).status, 400);
+    for (const name of providerEnv) delete process.env[name];
+    process.env.CRM_AI_PROVIDER_REVISION = "r5";
+    assert.equal((await readSettings()).enabled, false); // Legacy rollback requires explicit consent too.
+    assert.equal((await activation((await readSettings()).provider.id, "legacy/fixture")).status, 200);
+    assert.equal((await readSettings()).enabled, true);
   });
 });

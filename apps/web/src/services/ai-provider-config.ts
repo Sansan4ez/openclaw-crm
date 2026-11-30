@@ -1,24 +1,35 @@
 export const LEGACY_BASE_URL = "https://openrouter.ai/api/v1";
 export type ApiMode = "chat_completions" | "responses";
-export type ProviderTarget = { kind: "legacy" | "custom"; baseUrl: string; mode: ApiMode };
-export type AIConfig = ProviderTarget & { apiKey: string; model: string; consentId: string };
+export type ChatTokenLimitField = "max_completion_tokens" | "max_tokens";
+export type ProviderTarget = { kind: "legacy" | "custom"; baseUrl: string; mode: ApiMode; revision?: string };
+export type AIConfig = ProviderTarget & {
+  apiKey: string; model: string; consentId: string; chatTokenLimitField: ChatTokenLimitField;
+};
 
 export const legacyTarget = { kind: "legacy", baseUrl: LEGACY_BASE_URL, mode: "chat_completions" } as const;
 
 // Kind is significant even if the operator configures the same URL and mode.
 export function targetId(target: ProviderTarget) {
-  return JSON.stringify([target.kind, target.baseUrl, target.mode]);
+  return JSON.stringify([target.kind, target.baseUrl, target.mode, target.revision ?? null]);
 }
 
-export function readProvider(env: NodeJS.ProcessEnv = process.env):
-  | { status: "legacy"; target: typeof legacyTarget }
-  | { status: "custom"; target: ProviderTarget; apiKey: string }
+export function readProvider(env: Readonly<Record<string, string | undefined>> = process.env):
+  | { status: "legacy"; target: ProviderTarget; chatTokenLimitField: "max_tokens" }
+  | { status: "custom"; target: ProviderTarget; apiKey: string; chatTokenLimitField: ChatTokenLimitField }
   | { status: "invalid" } {
   const base = env.OPENAI_BASE_URL?.trim();
   const apiKey = env.OPENAI_API_KEY?.trim();
   const mode = env.OPENAI_API_MODE?.trim() || "chat_completions";
-  if (!base && !apiKey && !env.OPENAI_API_MODE?.trim()) return { status: "legacy", target: legacyTarget };
-  if (!base || !apiKey || (mode !== "chat_completions" && mode !== "responses")) return { status: "invalid" };
+  const revision = env.CRM_AI_PROVIDER_REVISION?.trim();
+  const tokenField = env.OPENAI_CHAT_TOKEN_LIMIT_FIELD?.trim() || undefined;
+  if (revision && !/^[\w.-]{1,80}$/.test(revision)) return { status: "invalid" };
+  if (!base && !apiKey && !env.OPENAI_API_MODE?.trim() && !tokenField) {
+    return { status: "legacy", target: revision ? { ...legacyTarget, revision } : legacyTarget, chatTokenLimitField: "max_tokens" };
+  }
+  if (!base || !apiKey || !revision || (mode !== "chat_completions" && mode !== "responses")) return { status: "invalid" };
+  if (tokenField !== undefined && (mode !== "chat_completions" || (tokenField !== "max_tokens" && tokenField !== "max_completion_tokens"))) {
+    return { status: "invalid" };
+  }
 
   try {
     // Reject delimiters even when the query, fragment or userinfo is empty.
@@ -30,7 +41,8 @@ export function readProvider(env: NodeJS.ProcessEnv = process.env):
     if (url.protocol !== "https:" || url.username || url.password || /\/(?:chat\/completions|responses)$/i.test(decodeURIComponent(path).replace(/\/+$/, ""))) {
       return { status: "invalid" };
     }
-    return { status: "custom", target: { kind: "custom", baseUrl: url.origin + path, mode }, apiKey };
+    return { status: "custom", target: { kind: "custom", baseUrl: url.origin + path, mode, revision },
+      apiKey, chatTokenLimitField: tokenField || "max_completion_tokens" };
   } catch {
     return { status: "invalid" };
   }

@@ -17,6 +17,7 @@ import { getNotesForRecord, createNote } from "./notes";
 import { listLists, listListEntries } from "./lists";
 import { requestProviderText, type ProviderMessage, type ToolCall } from "./ai-provider";
 import type { AIConfig } from "./ai-provider-config";
+import { refreshAIConfig } from "./ai-settings";
 
 export type { ToolCall } from "./ai-provider";
 
@@ -492,9 +493,11 @@ export async function saveMessage(
   return msg;
 }
 
-export async function generateTitle(config: AIConfig, userMessage: string): Promise<string> {
+export async function generateTitle(workspaceId: string, expected: AIConfig, userMessage: string): Promise<string | null> {
   try {
     const prompt = `Generate a very short title (max 6 words) for a CRM conversation that starts with this message. Return only the title, no quotes or punctuation:\n\n${userMessage}`;
+    const config = await refreshAIConfig(workspaceId, expected);
+    if (!config) return null;
     return await requestProviderText(config, prompt, 128) || "New conversation";
   } catch {
     return "New conversation";

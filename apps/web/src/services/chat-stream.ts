@@ -4,7 +4,7 @@ import { buildConversationMessages, buildSystemPrompt, getToolHandler, saveMessa
 import { ProviderHttpError, streamProviderTurn, type ProviderMessage } from "./ai-provider";
 import type { AIConfig } from "./ai-provider-config";
 import { savePendingToolCall } from "./chat-decisions";
-import { AI_NOT_CONFIGURED, getAIConfig } from "./ai-settings";
+import { AI_NOT_CONFIGURED, refreshAIConfig } from "./ai-settings";
 
 const toolArgs = z.record(z.string(), z.unknown());
 
@@ -20,12 +20,12 @@ export function chatStream(config: AIConfig, conversationId: string, ctx: AuthCo
         ];
         const tools = toolDefinitions.filter((tool) => getToolHandler(tool.function.name, ctx));
         for (let round = 0; round <= 10; round++) {
-          const live = await getAIConfig(ctx.workspaceId);
-          if (!live || live.consentId !== config.consentId) {
+          const live = await refreshAIConfig(ctx.workspaceId, config);
+          if (!live) {
             send({ type: "error", error: AI_NOT_CONFIGURED });
             return;
           }
-          const { content, call, replay } = await streamProviderTurn({ ...config, apiKey: live.apiKey }, history, tools,
+          const { content, call, replay } = await streamProviderTurn(live, history, tools,
             (content) => send({ type: "token", content }));
           const metadata = replay ? { responsesReplay: replay } : undefined;
           if (!call) {

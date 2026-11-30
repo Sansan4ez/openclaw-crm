@@ -74,7 +74,7 @@ function request(config: AIConfig, messages: ProviderMessage[], { stream, tools,
   } : {
     model: config.model,
     messages: messages.map(({ responsesReplay: _replay, ...message }) => message),
-    ...(tokenLimit !== undefined && (config.kind === "legacy" ? { max_tokens: tokenLimit } : { max_completion_tokens: tokenLimit })),
+    ...(tokenLimit !== undefined && { [config.chatTokenLimitField]: tokenLimit }),
     ...(tools && { tools, parallel_tool_calls: false }),
     stream,
   };

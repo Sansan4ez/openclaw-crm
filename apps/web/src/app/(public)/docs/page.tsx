@@ -1570,10 +1570,13 @@ export default function DocsPage() {
                     </td>
                     <td className="py-2 pr-4 text-muted-foreground">No</td>
                     <td className="py-2 text-muted-foreground">
-                      Shared AI provider: set an HTTPS API root and its server
-                      key. Mode is <Code>chat_completions</Code> (default) or{" "}
-                      <Code>responses</Code>. Both Compose files pass these
-                      variables to the web service.
+                      Shared AI provider: set an HTTPS API root, its server
+                      key, and <Code>CRM_AI_PROVIDER_REVISION</Code>. Mode is{" "}
+                      <Code>chat_completions</Code> (default) or <Code>responses</Code>.
+                      Set a fresh revision when changing destination or mode, even
+                      on rollback. Chat Completions proxies that require the older
+                      token limit field can set <Code>OPENAI_CHAT_TOKEN_LIMIT_FIELD=max_tokens</Code>.
+                      Both Compose files pass these variables to the web service.
                     </td>
                   </tr>
                   <tr>
@@ -1583,7 +1586,7 @@ export default function DocsPage() {
                     <td className="py-2 pr-4 text-muted-foreground">No</td>
                     <td className="py-2 text-muted-foreground">
                       Per-workspace server key for OpenRouter, used only when
-                      all three shared provider variables are empty.
+                      all four <Code>OPENAI_*</Code> settings for the shared provider are empty.
                     </td>
                   </tr>
                   <tr>

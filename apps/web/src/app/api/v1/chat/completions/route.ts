@@ -27,8 +27,9 @@ export async function POST(req: NextRequest) {
 
   const history = await getConversationMessages(ctx, conversationId);
   if (history.filter((m) => m.role === "user").length === 1) {
-    void generateTitle(config, message).then((title) =>
-      db.update(conversations).set({ title }).where(scope).execute()).catch(() => {});
+    void generateTitle(ctx.workspaceId, config, message).then((title) => {
+      if (title) return db.update(conversations).set({ title }).where(scope).execute();
+    }).catch(() => {});
   }
   return chatStream(config, conversationId, ctx);
 }

@@ -39,14 +39,15 @@ function resolveSettings(workspaceId: string, settings: Settings, provider = rea
   const saved = settings.aiProvider;
   const bound = saved && saved.targetId === id ? saved : undefined;
   const model = bound?.model ?? (provider.status === "legacy" ? settings.openrouterModel || DEFAULT_MODEL : "");
-  const consentId = bound?.consentId ?? (!saved && provider.status === "legacy" &&
+  const consentId = bound?.consentId ?? (!saved && provider.status === "legacy" && !provider.target.revision &&
     settings.openrouterEnabled === true && settings.openrouterSecretRef === secretRef(workspaceId) ? LEGACY_CONSENT : null);
   const apiKey = provider.status === "custom" ? provider.apiKey : provider.status === "legacy" ? keyForWorkspace(workspaceId) : undefined;
 
   return {
     public: { model, hasApiKey: Boolean(apiKey), enabled: Boolean(consentId),
       provider: target && id ? { ...target, id } : null },
-    config: target && consentId && apiKey && model ? { ...target, consentId, apiKey, model } : null,
+    config: provider.status !== "invalid" && consentId && apiKey && model
+      ? { ...provider.target, consentId, apiKey, model, chatTokenLimitField: provider.chatTokenLimitField } : null,
   };
 }
 
@@ -66,12 +67,13 @@ export async function updateAISettings(workspaceId: string, input: { model: stri
     const settings = (row.settings ?? {}) as Settings;
     // Old clients can still manage grandfathered legacy settings. All other
     // saves must name the destination displayed when the admin gave consent.
-    if (input.providerId !== id && !(input.providerId === undefined && provider.status === "legacy" && !settings.aiProvider)) {
+    const grandfathered = provider.status === "legacy" && !provider.target.revision && !settings.aiProvider;
+    if (input.providerId !== id && !(input.providerId === undefined && grandfathered)) {
       return { status: "provider-changed" } as const;
     }
     const current = resolveSettings(workspaceId, settings, provider);
     if (input.enabled && !current.public.hasApiKey) return { status: "missing-key" } as const;
-    const update: Settings = provider.status === "legacy" && !settings.aiProvider
+    const update: Settings = grandfathered
       ? { openrouterModel: input.model, openrouterEnabled: input.enabled, openrouterSecretRef: secretRef(workspaceId) }
       : { aiProvider: { targetId: id, model: input.model, consentId: input.enabled
         ? current.config?.consentId ?? randomUUID() : null } };
@@ -85,6 +87,12 @@ export async function updateAISettings(workspaceId: string, input: { model: stri
 export async function getAIConfig(workspaceId: string, store?: Database, lock = false): Promise<AIConfig | null> {
   const settings = await readSettings(workspaceId, store, lock);
   return settings ? resolveSettings(workspaceId, settings).config : null;
+}
+
+/** Revalidate an in-flight request and use the current key without changing its destination or model. */
+export async function refreshAIConfig(workspaceId: string, expected: AIConfig) {
+  const live = await getAIConfig(workspaceId);
+  return live && live.consentId === expected.consentId && live.model === expected.model ? live : null;
 }
 
 /** Called by operators only after distributing rotated keys and verifying availability. */

@@ -38,6 +38,8 @@ services:
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_API_MODE: ${OPENAI_API_MODE:-}
+      OPENAI_CHAT_TOKEN_LIMIT_FIELD: ${OPENAI_CHAT_TOKEN_LIMIT_FIELD:-}
+      CRM_AI_PROVIDER_REVISION: ${CRM_AI_PROVIDER_REVISION:-}
     depends_on:
       db:
         condition: service_healthy

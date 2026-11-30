@@ -3,19 +3,25 @@ import { test } from "node:test";
 import { readProvider, targetId, type AIConfig } from "@/services/ai-provider-config";
 import { requestProviderText, streamProviderTurn, type ProviderMessage } from "@/services/ai-provider";
 
-const env = { OPENAI_BASE_URL: "https://PROXY.example:443/prefix/v1///", OPENAI_API_KEY: "fixture" };
-const config = (mode: AIConfig["mode"]): AIConfig => {
-  const provider = readProvider({ ...env, OPENAI_API_MODE: mode });
+const env = { OPENAI_BASE_URL: "https://PROXY.example:443/prefix/v1///", OPENAI_API_KEY: "fixture", CRM_AI_PROVIDER_REVISION: "r1" };
+const config = (mode: AIConfig["mode"], tokenField?: AIConfig["chatTokenLimitField"]): AIConfig => {
+  const provider = readProvider({ ...env, OPENAI_API_MODE: mode, OPENAI_CHAT_TOKEN_LIMIT_FIELD: tokenField });
   assert.equal(provider.status, "custom");
-  return { ...provider.target, apiKey: provider.apiKey, model: "model-alias", consentId: "fixture-consent" };
+  return { ...provider.target, apiKey: provider.apiKey, model: "model-alias", consentId: "fixture-consent",
+    chatTokenLimitField: provider.chatTokenLimitField };
 };
 
 test("provider configuration normalizes the API root and fails closed", () => {
   assert.equal(readProvider({ OPENAI_BASE_URL: " ", OPENAI_API_KEY: "", OPENAI_API_MODE: "\t" }).status, "legacy");
   const resolved = readProvider(env);
   assert.equal(resolved.status, "custom");
-  assert.deepEqual(resolved.target, { kind: "custom", baseUrl: "https://proxy.example/prefix/v1", mode: "chat_completions" });
+  assert.deepEqual(resolved.target, { kind: "custom", baseUrl: "https://proxy.example/prefix/v1", mode: "chat_completions", revision: "r1" });
+  assert.equal(resolved.chatTokenLimitField, "max_completion_tokens");
+  assert.equal(readProvider({ CRM_AI_PROVIDER_REVISION: "r2" }).status, "legacy");
   for (const input of [{ OPENAI_BASE_URL: env.OPENAI_BASE_URL }, { OPENAI_API_KEY: "fixture" }, { OPENAI_API_MODE: "responses" },
+    { ...env, CRM_AI_PROVIDER_REVISION: "" }, { ...env, CRM_AI_PROVIDER_REVISION: "invalid revision" },
+    { ...env, OPENAI_CHAT_TOKEN_LIMIT_FIELD: "auto" },
+    { ...env, OPENAI_API_MODE: "responses", OPENAI_CHAT_TOKEN_LIMIT_FIELD: "max_tokens" },
     { ...env, OPENAI_API_MODE: "auto" }, ...["http://host/v1", "https:/host/v1", "/v1", "https://user:pass@host/v1",
       "https://@host/v1", "https://host/v1?", "https://host/v1#", "https://host/v1/responses/", "https://host/v1/chat%2Fcompletions"].map(
       (OPENAI_BASE_URL) => ({ ...env, OPENAI_BASE_URL }))]) {
@@ -27,7 +33,7 @@ test("provider configuration normalizes the API root and fails closed", () => {
 const events = (...data: unknown[]) => data.map((event) => `data: ${event === "[DONE]" ? event : JSON.stringify(event)}\r\n\r\n`).join("");
 
 test("custom Chat Completions uses the normalized URL for text and streams tool deltas", async (t) => {
-  const ai = config("chat_completions");
+  const ai = config("chat_completions", "max_tokens");
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     assert.equal(url, "https://proxy.example/prefix/v1/chat/completions");
     assert.equal(init.redirect, "error");
@@ -36,7 +42,12 @@ test("custom Chat Completions uses the normalized URL for text and streams tool 
     assert.equal(body.model, "model-alias");
     assert.ok(body.messages);
     assert.equal(body.input, undefined);
-    if (!body.stream) return Response.json({ choices: [{ message: { content: " Hi " } }] });
+    assert.equal(body.max_completion_tokens, undefined);
+    if (!body.stream) {
+      assert.equal(body.max_tokens, 128);
+      return Response.json({ choices: [{ message: { content: " Hi " } }] });
+    }
+    assert.equal(body.max_tokens, undefined);
     return new Response(events(
       { choices: [{ delta: { content: "Hello", tool_calls: [{ index: 0, id: "call-a", function: { name: "read", arguments: '{"x":' } }] } }] },
       { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "1}" } }] }, finish_reason: "tool_calls" }] },
