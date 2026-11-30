@@ -5,7 +5,8 @@ import { getAISettings, updateAISettings } from "@/services/ai-settings";
 
 const input = z.object({
   enabled: z.boolean(),
-  model: z.string().trim().regex(/^[\w.-]+\/[\w.:-]+$/).max(160),
+  model: z.string().trim().min(1).max(160).regex(/^[^\s\p{Cc}]+$/u),
+  providerId: z.string().optional(),
 }).strict();
 
 export async function GET(req: NextRequest) {
@@ -24,6 +25,8 @@ export async function PATCH(req: NextRequest) {
   if (!body.success) return badRequest("Provide a valid model and boolean enabled flag");
   const result = await updateAISettings(ctx.workspaceId, body.data);
   if (result.status === "not-found") return notFound("Workspace");
-  if (result.status === "missing-key") return badRequest("Provision a server-side OpenRouter key first");
+  if (result.status === "missing-key") return badRequest("Provision a server-side AI key first");
+  if (result.status === "invalid-config") return badRequest("Invalid server AI provider configuration");
+  if (result.status === "provider-changed") return badRequest("Reload AI settings and review the current provider");
   return success(result.data);
 }

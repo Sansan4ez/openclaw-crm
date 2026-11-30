@@ -1,9 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { db } from "@/db";
 import { workspaces } from "@/db/schema";
+import type { Database } from "@/lib/resource-context";
 import { and, eq, sql } from "drizzle-orm";
+import { readProvider, targetId, type AIConfig } from "./ai-provider-config";
 
 const DEFAULT_MODEL = "anthropic/claude-sonnet-4";
+export const LEGACY_CONSENT = "legacy-openrouter";
+export const AI_NOT_CONFIGURED = "AI is disabled, the server configuration is invalid, or the provider needs approval in Settings > AI Agent.";
 
 // Operators provision one server-only secret per workspace. Deriving the
 // reference prevents a workspace admin from selecting another tenant's secret.
@@ -15,52 +19,72 @@ interface Settings {
   openrouterSecretRef?: string;
   openrouterModel?: string;
   openrouterEnabled?: boolean;
+  aiProvider?: { targetId: string; model: string; consentId: string | null };
 }
 
 function keyForWorkspace(workspaceId: string) {
   return process.env[secretRef(workspaceId)]?.trim() || undefined;
 }
 
-async function readSettings(workspaceId: string) {
-  const [row] = await db.select({ settings: workspaces.settings }).from(workspaces)
+async function readSettings(workspaceId: string, store: Database = db, lock = false) {
+  const query = store.select({ settings: workspaces.settings }).from(workspaces)
     .where(eq(workspaces.id, workspaceId)).limit(1);
+  const [row] = await (lock ? query.for("share") : query);
   return row ? (row.settings ?? {}) as Settings : null;
 }
 
-function publicSettings(workspaceId: string, settings: Settings) {
+function resolveSettings(workspaceId: string, settings: Settings, provider = readProvider()) {
+  const target = provider.status === "invalid" ? null : provider.target;
+  const id = target ? targetId(target) : null;
+  const saved = settings.aiProvider;
+  const bound = saved && saved.targetId === id ? saved : undefined;
+  const model = bound?.model ?? (provider.status === "legacy" ? settings.openrouterModel || DEFAULT_MODEL : "");
+  const consentId = bound?.consentId ?? (!saved && provider.status === "legacy" &&
+    settings.openrouterEnabled === true && settings.openrouterSecretRef === secretRef(workspaceId) ? LEGACY_CONSENT : null);
+  const apiKey = provider.status === "custom" ? provider.apiKey : provider.status === "legacy" ? keyForWorkspace(workspaceId) : undefined;
+
   return {
-    model: settings.openrouterModel || DEFAULT_MODEL,
-    hasApiKey: Boolean(keyForWorkspace(workspaceId)),
-    enabled: settings.openrouterEnabled === true && settings.openrouterSecretRef === secretRef(workspaceId),
+    public: { model, hasApiKey: Boolean(apiKey), enabled: Boolean(consentId),
+      provider: target && id ? { ...target, id } : null },
+    config: target && consentId && apiKey && model ? { ...target, consentId, apiKey, model } : null,
   };
 }
 
 export async function getAISettings(workspaceId: string) {
   const settings = await readSettings(workspaceId);
-  return settings ? publicSettings(workspaceId, settings) : null;
+  return settings ? resolveSettings(workspaceId, settings).public : null;
 }
 
-export async function updateAISettings(workspaceId: string, input: { model: string; enabled: boolean }) {
-  if (input.enabled && !keyForWorkspace(workspaceId)) return { status: "missing-key" } as const;
-  const ref = secretRef(workspaceId);
-  const update: Settings = {
-    openrouterModel: input.model,
-    openrouterEnabled: input.enabled,
-    openrouterSecretRef: ref,
-  };
-  const [row] = await db.update(workspaces)
-    .set({ settings: sql`coalesce(${workspaces.settings}, '{}'::jsonb) || ${JSON.stringify(update)}::jsonb`, updatedAt: new Date() })
-    .where(eq(workspaces.id, workspaceId)).returning({ id: workspaces.id });
-  return row
-    ? { status: "ok", data: publicSettings(workspaceId, update) } as const
-    : { status: "not-found" } as const;
+export async function updateAISettings(workspaceId: string, input: { model: string; enabled: boolean; providerId?: string }) {
+  const provider = readProvider();
+  if (provider.status === "invalid") return { status: "invalid-config" } as const;
+  const id = targetId(provider.target);
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select({ settings: workspaces.settings }).from(workspaces)
+      .where(eq(workspaces.id, workspaceId)).for("update");
+    if (!row) return { status: "not-found" } as const;
+    const settings = (row.settings ?? {}) as Settings;
+    // Old clients can still manage grandfathered legacy settings. All other
+    // saves must name the destination displayed when the admin gave consent.
+    if (input.providerId !== id && !(input.providerId === undefined && provider.status === "legacy" && !settings.aiProvider)) {
+      return { status: "provider-changed" } as const;
+    }
+    const current = resolveSettings(workspaceId, settings, provider);
+    if (input.enabled && !current.public.hasApiKey) return { status: "missing-key" } as const;
+    const update: Settings = provider.status === "legacy" && !settings.aiProvider
+      ? { openrouterModel: input.model, openrouterEnabled: input.enabled, openrouterSecretRef: secretRef(workspaceId) }
+      : { aiProvider: { targetId: id, model: input.model, consentId: input.enabled
+        ? current.config?.consentId ?? randomUUID() : null } };
+    await tx.update(workspaces)
+      .set({ settings: sql`coalesce(${workspaces.settings}, '{}'::jsonb) || ${JSON.stringify(update)}::jsonb`, updatedAt: new Date() })
+      .where(eq(workspaces.id, workspaceId));
+    return { status: "ok", data: resolveSettings(workspaceId, { ...settings, ...update }, provider).public } as const;
+  });
 }
 
-export async function getAIConfig(workspaceId: string) {
-  const settings = await readSettings(workspaceId);
-  if (!settings || settings.openrouterEnabled !== true || settings.openrouterSecretRef !== secretRef(workspaceId)) return null;
-  const apiKey = keyForWorkspace(workspaceId);
-  return apiKey ? { apiKey, model: settings.openrouterModel || DEFAULT_MODEL } : null;
+export async function getAIConfig(workspaceId: string, store?: Database, lock = false): Promise<AIConfig | null> {
+  const settings = await readSettings(workspaceId, store, lock);
+  return settings ? resolveSettings(workspaceId, settings).config : null;
 }
 
 /** Called by operators only after distributing rotated keys and verifying availability. */

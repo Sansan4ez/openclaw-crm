@@ -19,7 +19,10 @@ export async function GET(
   const conv = await getConversation(ctx, conversationId);
   if (!conv) return notFound("Conversation not found");
 
-  const msgs = await getConversationMessages(ctx, conversationId);
+  const msgs = (await getConversationMessages(ctx, conversationId)).map((message) => {
+    const { responsesReplay: _replay, consentId: _consent, ...metadata } = (message.metadata ?? {}) as Record<string, unknown>;
+    return { ...message, metadata: Object.keys(metadata).length ? metadata : null };
+  });
   const pendingToolCalls = await getPendingToolCalls(ctx, conversationId);
 
   return success({ ...conv, messages: msgs, pendingToolCalls });

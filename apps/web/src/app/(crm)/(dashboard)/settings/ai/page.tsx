@@ -6,24 +6,20 @@ import { SettingsErrorAlert, SettingsLoading, type SettingsError } from "@/compo
 import { requireOk, uiErrorKey } from "@/i18n/ui-request";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import type { ProviderTarget } from "@/services/ai-provider-config";
 import { CheckCircle2, Loader2 } from "lucide-react";
 
-const MODELS = [
-  { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4" },
-  { value: "anthropic/claude-opus-4", label: "Claude Opus 4" },
-  { value: "openai/gpt-4o", label: "GPT-4o" },
-  { value: "openai/gpt-4o-mini", label: "GPT-4o Mini" },
-  { value: "meta-llama/llama-3.1-405b-instruct", label: "Llama 3.1 405B" },
-  { value: "meta-llama/llama-3.1-70b-instruct", label: "Llama 3.1 70B" },
-  { value: "google/gemini-2.0-flash-001", label: "Gemini 2.0 Flash" },
-];
+type PublicProvider = ProviderTarget & { id: string };
 
 export default function AISettingsPage() {
   const t = useTranslations("settings.ai");
   const work = useTranslations("work");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<SettingsError | null>(null);
-  const [model, setModel] = useState("anthropic/claude-sonnet-4");
+  const [model, setModel] = useState("");
+  const [savedModel, setSavedModel] = useState("");
+  const [provider, setProvider] = useState<PublicProvider | null>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [savedEnabled, setSavedEnabled] = useState(false);
@@ -40,6 +36,8 @@ export default function AISettingsPage() {
       .then((data) => {
         if (data.data) {
           setModel(data.data.model);
+          setSavedModel(data.data.model);
+          setProvider(data.data.provider);
           setHasApiKey(data.data.hasApiKey);
           setEnabled(data.data.enabled);
           setSavedEnabled(data.data.enabled);
@@ -50,16 +48,22 @@ export default function AISettingsPage() {
   }, []);
 
   async function handleSave() {
+    if (!provider) return;
     setSaving(true);
     setSaveError(null);
+    setTestSucceeded(false);
+    setTestError(null);
     try {
       const res = await fetch("/api/v1/ai-settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, enabled }),
+        body: JSON.stringify({ model, enabled, providerId: provider.id }),
       });
       const data = await (await requireOk(res)).json();
+      setModel(data.data.model);
+      setSavedModel(data.data.model);
       setHasApiKey(data.data.hasApiKey);
+      setEnabled(data.data.enabled);
       setSavedEnabled(data.data.enabled);
     } catch (error) {
       const key = uiErrorKey(error, "saveAI");
@@ -101,42 +105,35 @@ export default function AISettingsPage() {
       <SettingsErrorAlert error={loadError} />
       {loading ? <SettingsLoading /> : !loadError && <div className="space-y-4">
         <div className="space-y-2">
+          {!provider && <p role="alert" className="text-sm text-destructive">{t("providerInvalid")}</p>}
+          {provider?.kind === "custom" && <p className="break-all text-sm">
+            {t("destination", { baseUrl: provider.baseUrl, mode: provider.mode })}
+          </p>}
           <p id="ai-disclosure" className="text-sm text-muted-foreground">
-            {t("disclosure")}
+            {provider?.kind === "custom" ? t("customDisclosure") : t("disclosure")}
           </p>
-          <p className="text-xs text-muted-foreground">
+          {provider && <p className="text-xs text-muted-foreground">
             {t(hasApiKey ? "keyConfigured" : "keyMissing")}
-          </p>
+          </p>}
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)}
-              aria-describedby="ai-disclosure" />
+            <input type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); setTestSucceeded(false); }}
+              disabled={!provider || saving} aria-describedby="ai-disclosure" />
             {t("enable")}
           </label>
         </div>
 
         <div className="space-y-2">
           <Label htmlFor="model">{t("model")}</Label>
-          <select
-            id="model"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            {!MODELS.some((m) => m.value === model) && <option value={model}>{model}</option>}
-            {MODELS.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
+          <Input id="model" value={model} maxLength={160} disabled={!provider || saving}
+            onChange={(e) => { setModel(e.target.value); setTestSucceeded(false); }} />
         </div>
 
         <div className="flex flex-wrap items-center gap-3 pt-2">
-          <Button onClick={handleSave} disabled={saving}>
+          <Button onClick={handleSave} disabled={saving || !provider || !model.trim()}>
             {saving ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
             {work(saving ? "saving" : "save")}
           </Button>
-          <Button variant="outline" onClick={handleTest} disabled={testing || saving || !hasApiKey || !enabled || !savedEnabled}>
+          <Button variant="outline" onClick={handleTest} disabled={testing || saving || !hasApiKey || !enabled || !savedEnabled || model !== savedModel}>
             {testing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
             {t(testing ? "testing" : "test")}
           </Button>

@@ -1,20 +1,11 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { getAuthContext, unauthorized, notFound, badRequest, type AuthContext } from "@/lib/api-utils";
-import {
-  getAIConfig,
-  buildSystemPrompt,
-  buildConversationMessages,
-  saveMessage,
-  getConversation, conversationScope,
-  generateTitle,
-  getToolHandler,
-  callOpenRouter,
-  type ToolCall,
-} from "@/services/ai-chat";
+import { getAuthContext, unauthorized, notFound, badRequest } from "@/lib/api-utils";
+import { saveMessage, getConversation, conversationScope, generateTitle, getConversationMessages } from "@/services/ai-chat";
+import { AI_NOT_CONFIGURED, getAIConfig } from "@/services/ai-settings";
+import { chatStream } from "@/services/chat-stream";
 import { db } from "@/db";
 import { conversations } from "@/db/schema";
-import { savePendingToolCall } from "@/services/chat-decisions";
 
 export const maxDuration = 60;
 
@@ -25,252 +16,19 @@ export async function POST(req: NextRequest) {
   const body = z.object({ conversationId: z.string().min(1), message: z.string().trim().min(1) }).safeParse(await req.json().catch(() => null));
   if (!body.success) return badRequest("conversationId and message are required");
   const { conversationId, message } = body.data;
-  const conv = await getConversation(ctx, conversationId);
-  if (!conv) return notFound("Conversation not found");
+  if (!await getConversation(ctx, conversationId)) return notFound("Conversation not found");
 
   const config = await getAIConfig(ctx.workspaceId);
-  if (!config) {
-    return badRequest("AI not configured. Set your OpenRouter API key in Settings > AI Agent.");
-  }
+  if (!config) return badRequest(AI_NOT_CONFIGURED);
 
-  // Save user message
   await saveMessage(conversationId, "user", { content: message });
+  const scope = conversationScope(ctx, conversationId);
+  await db.update(conversations).set({ updatedAt: new Date() }).where(scope);
 
-  // Update conversation timestamp
-  await db
-    .update(conversations)
-    .set({ updatedAt: new Date() })
-    .where(conversationScope(ctx, conversationId));
-
-  // Build messages for OpenRouter
-  const systemPrompt = await buildSystemPrompt(ctx.workspaceId);
-  const historyMessages = await buildConversationMessages(ctx, conversationId);
-  const openRouterMessages = [
-    { role: "system" as const, content: systemPrompt },
-    ...historyMessages,
-  ];
-
-  // Fire-and-forget title generation on first user message
-  const messageCount = historyMessages.filter((m) => m.role === "user").length;
-  if (messageCount === 1) {
-    generateTitle(config.apiKey, config.model, message).then((title) => {
-      db.update(conversations)
-        .set({ title })
-        .where(conversationScope(ctx, conversationId))
-        .execute()
-        .catch(() => {});
-    });
+  const history = await getConversationMessages(ctx, conversationId);
+  if (history.filter((m) => m.role === "user").length === 1) {
+    void generateTitle(config, message).then((title) =>
+      db.update(conversations).set({ title }).where(scope).execute()).catch(() => {});
   }
-
-  // Create SSE stream
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream({
-    async start(controller) {
-      const toolCtx = ctx;
-
-      try {
-        await streamCompletion(config, openRouterMessages, conversationId, toolCtx, controller, encoder);
-      } catch (e) {
-        const errorMsg = "Stream error";
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: errorMsg })}\n\n`));
-      } finally {
-        controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
-        controller.close();
-      }
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-    },
-  });
-}
-
-async function streamCompletion(
-  config: { apiKey: string; model: string },
-  openRouterMessages: Array<{ role: string; content?: string | null; tool_calls?: unknown[]; tool_call_id?: string; name?: string }>,
-  conversationId: string,
-  toolCtx: AuthContext,
-  controller: ReadableStreamDefaultController,
-  encoder: TextEncoder,
-  depth = 0
-) {
-  if (depth > 10) {
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: "Too many tool call rounds" })}\n\n`));
-    return;
-  }
-
-  const res = await callOpenRouter(config, openRouterMessages as Parameters<typeof callOpenRouter>[1], toolCtx);
-  if (!res.ok) {
-    await res.body?.cancel();
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: `OpenRouter error: ${res.status}` })}\n\n`));
-    return;
-  }
-
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let fullContent = "";
-  let toolCalls: ToolCall[] = [];
-  let currentToolCallIndex = -1;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const data = line.slice(6).trim();
-      if (data === "[DONE]") continue;
-
-      try {
-        const parsed = JSON.parse(data);
-        const delta = parsed.choices?.[0]?.delta;
-        if (!delta) continue;
-
-        // Content token
-        if (delta.content) {
-          fullContent += delta.content;
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta.content })}\n\n`)
-          );
-        }
-
-        // Tool calls
-        if (delta.tool_calls) {
-          for (const tc of delta.tool_calls) {
-            const idx = tc.index ?? 0;
-            if (idx > currentToolCallIndex) {
-              currentToolCallIndex = idx;
-              toolCalls.push({
-                id: tc.id || "",
-                type: "function",
-                function: { name: tc.function?.name || "", arguments: "" },
-              });
-            }
-            const current = toolCalls[toolCalls.length - 1];
-            if (tc.id) current.id = tc.id;
-            if (tc.function?.name) current.function.name = tc.function.name;
-            if (tc.function?.arguments) current.function.arguments += tc.function.arguments;
-          }
-        }
-      } catch {
-        // Skip malformed lines
-      }
-    }
-  }
-
-  // If we got tool calls, process them
-  if (toolCalls.length > 0) {
-    // Process one tool at a time; each write gets its own explicit confirmation.
-    toolCalls = toolCalls.slice(0, 1);
-    const [call] = toolCalls;
-    const handler = getToolHandler(call.function.name, toolCtx);
-    if (handler?.requiresConfirmation) {
-      const pending = await savePendingToolCall(conversationId, fullContent || null, call);
-      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "tool_call_pending", ...pending })}\n\n`));
-      return; // Stop streaming - wait for confirmation
-    }
-
-    await saveMessage(conversationId, "assistant", { content: fullContent || null, toolCalls });
-
-    for (const tc of toolCalls) {
-      if (!handler) {
-        // Unknown tool - save error result
-        await saveMessage(conversationId, "tool", {
-          content: JSON.stringify({ error: `Unknown tool: ${tc.function.name}` }),
-          toolCallId: tc.id,
-          toolName: tc.function.name,
-        });
-        openRouterMessages.push({
-          role: "assistant",
-          content: fullContent || null,
-          tool_calls: toolCalls as unknown[],
-        });
-        openRouterMessages.push({
-          role: "tool",
-          content: JSON.stringify({ error: `Unknown tool: ${tc.function.name}` }),
-          tool_call_id: tc.id,
-          name: tc.function.name,
-        });
-        continue;
-      }
-
-      // Auto-execute read tools
-      let parsedArgs: Record<string, unknown> = {};
-      try {
-        parsedArgs = JSON.parse(tc.function.arguments);
-      } catch {}
-
-      controller.enqueue(
-        encoder.encode(
-          `data: ${JSON.stringify({ type: "tool_executing", name: tc.function.name, arguments: parsedArgs })}\n\n`
-        )
-      );
-
-      try {
-        const result = await handler.execute(parsedArgs, toolCtx);
-        const resultStr = JSON.stringify(result);
-
-        await saveMessage(conversationId, "tool", {
-          content: resultStr,
-          toolCallId: tc.id,
-          toolName: tc.function.name,
-        });
-
-        openRouterMessages.push({
-          role: "assistant",
-          content: fullContent || null,
-          tool_calls: toolCalls as unknown[],
-        });
-        openRouterMessages.push({
-          role: "tool",
-          content: resultStr,
-          tool_call_id: tc.id,
-          name: tc.function.name,
-        });
-      } catch (e) {
-        const errStr = JSON.stringify({ error: "Tool execution failed" });
-        await saveMessage(conversationId, "tool", {
-          content: errStr,
-          toolCallId: tc.id,
-          toolName: tc.function.name,
-        });
-
-        openRouterMessages.push({
-          role: "assistant",
-          content: fullContent || null,
-          tool_calls: toolCalls as unknown[],
-        });
-        openRouterMessages.push({
-          role: "tool",
-          content: errStr,
-          tool_call_id: tc.id,
-          name: tc.function.name,
-        });
-      }
-    }
-
-    await streamCompletion(config, openRouterMessages, conversationId, toolCtx, controller, encoder, depth + 1);
-  } else {
-    // No tool calls - save the final assistant message
-    if (fullContent) {
-      const msg = await saveMessage(conversationId, "assistant", { content: fullContent });
-      controller.enqueue(
-        encoder.encode(`data: ${JSON.stringify({ type: "done", messageId: msg.id })}\n\n`)
-      );
-    } else {
-      // Empty response - still emit done so frontend doesn't hang
-      controller.enqueue(
-        encoder.encode(`data: ${JSON.stringify({ type: "done", messageId: null })}\n\n`)
-      );
-    }
-  }
+  return chatStream(config, conversationId, ctx);
 }

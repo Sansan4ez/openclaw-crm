@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import type { AuthContext } from "../src/lib/api-utils";
 
@@ -15,11 +15,13 @@ test("tenant ownership, atomic task links and single-use chat decisions", { skip
   const notes = await import("@/services/notes");
   const chat = await import("@/services/ai-chat");
   const { decideTool } = await import("@/services/chat-decisions");
+  const { updateAISettings } = await import("@/services/ai-settings");
   const { createApiKey } = await import("@/services/api-keys");
   const workspaces = [randomUUID(), randomUUID()];
   const users = [randomUUID(), randomUUID()];
   const a: AuthContext = { workspaceId: workspaces[0], userId: users[0], authMethod: "cookie", workspaceRole: "admin" };
   const b = { ...a, workspaceId: workspaces[1] };
+  const secretRef = `OPENROUTER_KEY_${createHash("sha256").update(a.workspaceId).digest("hex").toUpperCase()}`;
   try {
     await db.insert(s.workspaces).values(workspaces.map((id) => ({ id, slug: id, name: "Tenant fixture" })));
     await db.insert(s.users).values(users.map((id) => ({ id, name: "Fixture", email: `${id}@example.test` })));
@@ -98,22 +100,25 @@ test("tenant ownership, atomic task links and single-use chat decisions", { skip
     const legacy = await chat.saveMessage(ca.id, "assistant", { metadata: { pendingToolCalls: [{ id: "tool", status: "pending" }] } });
     await db.insert(s.toolDecisions).values({ messageId: pending.id, toolCallId: "tool", name: "create_task", args: { content: "Once", record_ids: [ra.id] } });
     const input = { conversationId: ca.id, messageId: pending.id, toolCallId: "tool", approved: true };
-    assert.equal((await decideTool(a, { ...input, messageId: legacy.id }, true)).status, "missing");
-    assert.equal((await decideTool(b, { ...input, conversationId: cb.id }, true)).status, "missing");
+    assert.equal((await decideTool(a, { ...input, messageId: legacy.id })).status, "missing");
+    assert.equal((await decideTool(b, { ...input, conversationId: cb.id })).status, "missing");
     const key = await createApiKey(a.workspaceId, a.userId, { name: "Reader", scopes: ["ai:chat", "crm:read"] });
     assert.ok(key);
     const reader = { ...a, authMethod: "api_key", keyId: key.id, scopes: key.scopes } as const;
-    assert.equal((await decideTool(reader, input, true)).status, "forbidden");
-    assert.equal((await decideTool(a, input, false)).status, "disabled");
-    const outcomes = await Promise.all([decideTool(a, input, true), decideTool(a, input, true)]);
+    assert.equal((await decideTool(reader, input)).status, "forbidden");
+    assert.equal((await decideTool(a, input)).status, "disabled");
+    process.env[secretRef] = "isolated-fixture-key";
+    assert.equal((await updateAISettings(a.workspaceId, { model: "fixture/model", enabled: true })).status, "ok");
+    const outcomes = await Promise.all([decideTool(a, input), decideTool(a, input)]);
     assert.deepEqual(outcomes.map(({ status }) => status).sort(), ["decided", "replay"]);
     assert.deepEqual(outcomes[0].result, outcomes[1].result);
-    assert.equal((await decideTool(a, { ...input, approved: false }, true)).status, "conflict");
+    assert.equal((await decideTool(a, { ...input, approved: false })).status, "conflict");
     assert.equal((await tasks.listTasks(a)).tasks.filter((row) => row.content === "Once").length, 1);
     assert.equal((await chat.getConversationMessages(a, ca.id)).filter((row) => row.role === "tool").length, 1);
     await db.update(s.apiKeys).set({ revokedAt: new Date() }).where(eq(s.apiKeys.id, key.id));
-    assert.equal((await decideTool(reader, input, true)).status, "unauthorized");
+    assert.equal((await decideTool(reader, input)).status, "unauthorized");
   } finally {
+    delete process.env[secretRef];
     try {
       await db.delete(s.workspaces).where(inArray(s.workspaces.id, workspaces));
       await db.delete(s.users).where(inArray(s.users.id, users));

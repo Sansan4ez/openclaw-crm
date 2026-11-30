@@ -15,13 +15,12 @@ import { listRecords, getRecord, createRecord, updateRecord, deleteRecord } from
 import { listTasks, createTask } from "./tasks";
 import { getNotesForRecord, createNote } from "./notes";
 import { listLists, listListEntries } from "./lists";
+import { requestProviderText, type ProviderMessage, type ToolCall } from "./ai-provider";
+import type { AIConfig } from "./ai-provider-config";
+
+export type { ToolCall } from "./ai-provider";
 
 // ─── Types ───────────────────────────────────────────────────────────
-
-interface AIConfig {
-  apiKey: string;
-  model: string;
-}
 
 export interface ToolHandler {
   requiresConfirmation: boolean;
@@ -34,27 +33,6 @@ export function getToolHandler(name: string, ctx: ToolContext): ToolHandler | un
   if (!allowsScope(ctx, "ai:chat") || !allowsScope(ctx, toolPolicies.get(name))) return undefined;
   return toolHandlers[name];
 }
-
-interface OpenRouterMessage {
-  role: "user" | "assistant" | "system" | "tool";
-  content?: string | null;
-  tool_calls?: ToolCall[];
-  tool_call_id?: string;
-  name?: string;
-}
-
-export interface ToolCall {
-  id: string;
-  type: "function";
-  function: {
-    name: string;
-    arguments: string;
-  };
-}
-
-// ─── Config ──────────────────────────────────────────────────────────
-
-export { getAIConfig } from "./ai-settings";
 
 // ─── System Prompt ───────────────────────────────────────────────────
 
@@ -449,7 +427,7 @@ const toolHandlers: Record<string, ToolHandler> = {
 
 // ─── Message Helpers ─────────────────────────────────────────────────
 
-export async function buildConversationMessages(ctx: ResourceContext, conversationId: string): Promise<OpenRouterMessage[]> {
+export async function buildConversationMessages(ctx: ResourceContext, conversationId: string): Promise<ProviderMessage[]> {
   const rows = await getConversationMessages(ctx, conversationId);
 
   // Don't send abandoned or legacy pending calls without a matching result to the provider.
@@ -475,9 +453,8 @@ export async function buildConversationMessages(ctx: ResourceContext, conversati
     }
     return true;
   }).map((msg) => {
-    const base: OpenRouterMessage = {
-      role: msg.role as OpenRouterMessage["role"],
-    };
+    const base: ProviderMessage = { role: msg.role };
+    if (msg.role === "assistant") base.responsesReplay = (msg.metadata as { responsesReplay?: unknown } | null)?.responsesReplay;
 
     if (msg.content) base.content = msg.content;
     if (msg.toolCalls) base.tool_calls = msg.toolCalls as ToolCall[];
@@ -515,33 +492,10 @@ export async function saveMessage(
   return msg;
 }
 
-export async function generateTitle(apiKey: string, model: string, userMessage: string): Promise<string> {
+export async function generateTitle(config: AIConfig, userMessage: string): Promise<string> {
   try {
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      redirect: "error",
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": process.env.BETTER_AUTH_URL || "http://localhost:3001",
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          {
-            role: "user",
-            content: `Generate a very short title (max 6 words) for a CRM conversation that starts with this message. Return only the title, no quotes or punctuation:\n\n${userMessage}`,
-          },
-        ],
-        max_tokens: 20,
-      }),
-    });
-
-    if (!res.ok) return "New conversation";
-
-    const data = await res.json();
-    const title = data.choices?.[0]?.message?.content?.trim();
-    return title || "New conversation";
+    const prompt = `Generate a very short title (max 6 words) for a CRM conversation that starts with this message. Return only the title, no quotes or punctuation:\n\n${userMessage}`;
+    return await requestProviderText(config, prompt, 128) || "New conversation";
   } catch {
     return "New conversation";
   }
@@ -615,30 +569,4 @@ export async function getConversationMessages(ctx: ResourceContext, conversation
     .where(inArray(messages.conversationId, db.select({ id: conversations.id }).from(conversations)
       .where(conversationScope(ctx, conversationId))))
     .orderBy(asc(messages.createdAt));
-}
-
-// ─── OpenRouter Streaming ────────────────────────────────────────────
-
-export async function callOpenRouter(
-  config: AIConfig,
-  messages: OpenRouterMessage[],
-  ctx: ToolContext,
-  stream = true
-) {
-  return fetch("https://openrouter.ai/api/v1/chat/completions", {
-    redirect: "error",
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.apiKey}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": process.env.BETTER_AUTH_URL || "http://localhost:3001",
-    },
-    body: JSON.stringify({
-      model: config.model,
-      messages,
-      tools: toolDefinitions.filter((tool) => getToolHandler(tool.function.name, ctx)),
-      parallel_tool_calls: false,
-      stream,
-    }),
-  });
 }

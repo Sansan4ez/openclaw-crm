@@ -106,7 +106,7 @@ const faqSchema = {
       name: "What AI models does OpenClaw CRM support?",
       acceptedAnswer: {
         "@type": "Answer",
-        text: "OpenClaw CRM works with any model available through OpenRouter, including Claude Sonnet 4, Claude Opus 4, GPT-4o, GPT-4o Mini, Llama 3.1, and Gemini 2.0 Flash. You bring your own OpenRouter API key and choose your preferred model in Settings > AI.",
+        text: "OpenClaw CRM supports OpenRouter and compatible Chat Completions or Responses endpoints. The deployment operator provisions the provider key on the server; a workspace admin enters a compatible model ID and enables AI in Settings > AI.",
       },
     },
     {
@@ -387,23 +387,14 @@ export default function DocsPage() {
 
             <H3>2. Set up AI chat</H3>
             <P>
-              AI chat is the fastest way to query your data and take bulk
-              actions. To enable it you need an OpenRouter API key. OpenRouter
-              is a free service that gives you access to Claude, GPT-4o, Llama,
-              Gemini, and other models through a single key.
+              Use AI chat to query your data and propose changes. Your
+              deployment operator must configure a provider and keep its key
+              on the server.
             </P>
             <Ol>
               <li>
-                Go to{" "}
-                <a
-                  href="https://openrouter.ai/keys"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline underline-offset-4 hover:text-primary/80"
-                >
-                  openrouter.ai/keys
-                </a>{" "}
-                and create a free account. Generate an API key.
+                Ask the deployment operator which provider and model IDs
+                are available.
               </li>
               <li>
                 In OpenClaw, go to{" "}
@@ -416,17 +407,12 @@ export default function DocsPage() {
                 in the sidebar.
               </li>
               <li>
-                Paste your API key into the <Strong>OpenRouter API Key</Strong>{" "}
-                field.
-              </li>
-              <li>
-                Choose a model. <Strong>Claude Sonnet 4</Strong> is the default
-                and works well for most tasks. GPT-4o Mini or Gemini 2.0 Flash
-                are good lower-cost options if you want to minimize spend.
+                Review the data-sharing notice, enter the exact model ID,
+                and enable AI for the workspace.
               </li>
               <li>
                 Click <Strong>Save</Strong>, then click{" "}
-                <Strong>Test Connection</Strong> to confirm everything works.
+                <Strong>Test Connection</Strong> to verify text generation.
               </li>
             </Ol>
             <P>
@@ -752,9 +738,8 @@ export default function DocsPage() {
           <Section id="ai-chat" icon={Bot} title="AI Chat">
             <P>
               OpenClaw CRM has a built-in AI assistant that can read and write
-              your CRM data using plain English. It works through OpenRouter,
-              which means you can use Claude, GPT-4o, Llama, Gemini, and other
-              models, whatever you prefer or already pay for.
+              your CRM data using plain English. It works through OpenRouter
+              or a compatible Chat Completions or Responses provider.
             </P>
 
             <H3>Setting up AI</H3>
@@ -766,10 +751,9 @@ export default function DocsPage() {
               >
                 Essential setup
               </a>{" "}
-              section above for step-by-step instructions. In short: get a free
-              OpenRouter API key, paste it in{" "}
-              <Strong>Settings &gt; AI</Strong>, choose a model, and click
-              Save.
+              section above for step-by-step instructions. After the operator
+              configures the provider, enter its model ID in{" "}
+              <Strong>Settings &gt; AI</Strong>, review the disclosure, and save.
             </P>
 
             <H3>What the AI can do</H3>
@@ -1214,13 +1198,11 @@ export default function DocsPage() {
 
             <H3>AI Configuration</H3>
             <P>
-              Enter your OpenRouter API key and select the default AI model for
-              your workspace. Available models include Claude Sonnet 4, Claude
-              Opus 4, GPT-4o, GPT-4o Mini, Llama 3.1 405B, Llama 3.1 70B, and
-              Gemini 2.0 Flash. Each workspace stores its own key and model
-              preference. The <Strong>Test Connection</Strong> button sends a
-              quick test request so you can confirm the key and model are
-              working before your team starts using Chat.
+              Each workspace sets its own model ID and can enable or disable
+              AI. Keys are configured on the server, not in the workspace.
+              Review the destination before enabling AI. Use{" "}
+              <Strong>Test Connection</Strong> to verify text generation;
+              test CRM tools separately.
             </P>
             <P>
               You can also configure the{" "}
@@ -1584,23 +1566,24 @@ export default function DocsPage() {
                   </tr>
                   <tr>
                     <td className="py-2 pr-4">
-                      <Code>OPENROUTER_API_KEY</Code>
+                      <Code>OPENAI_BASE_URL</Code>, <Code>OPENAI_API_KEY</Code>, and <Code>OPENAI_API_MODE</Code>
                     </td>
                     <td className="py-2 pr-4 text-muted-foreground">No</td>
                     <td className="py-2 text-muted-foreground">
-                      Default OpenRouter key for AI chat. Individual workspaces
-                      can override this in Settings &gt; AI.
+                      Shared AI provider: set an HTTPS API root and its server
+                      key. Mode is <Code>chat_completions</Code> (default) or{" "}
+                      <Code>responses</Code>. Both Compose files pass these
+                      variables to the web service.
                     </td>
                   </tr>
                   <tr>
                     <td className="py-2 pr-4">
-                      <Code>OPENROUTER_MODEL</Code>
+                      <Code>OPENROUTER_KEY_&lt;HASH&gt;</Code>
                     </td>
                     <td className="py-2 pr-4 text-muted-foreground">No</td>
                     <td className="py-2 text-muted-foreground">
-                      Default model ID, e.g.{" "}
-                      <Code>anthropic/claude-sonnet-4</Code>. Falls back to
-                      Claude Sonnet 4 if not set.
+                      Per-workspace server key for OpenRouter, used only when
+                      all three shared provider variables are empty.
                     </td>
                   </tr>
                   <tr>
