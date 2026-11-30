@@ -115,7 +115,7 @@ Automate backups with cron or a backup service.
 
 ## External data flows
 
-Workspace AI is disabled by default. Enabling it authorizes sending chat history, CRM schema and tool results to OpenRouter and the selected model provider when chat runs. Use a workspace-specific key and review provider retention terms; see the [OpenRouter cutover runbook](docs/rfc/0001-openrouter-cutover.md).
+Workspace AI is disabled by default. Enabling it authorizes sending chat history, CRM schema and tool results to the configured provider and selected model. Keep provider keys on the server and review the provider's retention terms before enabling AI. A shared provider requires workspace consent for its configured API root and protocol; use [per-workspace OpenRouter keys](docs/rfc/0001-openrouter-cutover.md) when separate keys and budgets are required. See [RFC-0007](docs/rfc/0007-crm-ai-provider.md).
 
 Marketing analytics is disabled by default. If configured, it requires visitor consent and only runs on the public landing page, not auth or CRM routes.
 

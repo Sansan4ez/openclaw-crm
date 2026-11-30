@@ -15,7 +15,7 @@ test("chat renders stored and streaming markup as text alongside bold and code",
     streamingContent: content, isStreaming: true, pendingToolCall: null, confirmLoading: false,
     onApprove() {}, onReject() {},
   });
-  const html = renderToStaticMarkup(createElement(NextIntlClientProvider, { locale: "en", messages: en, timeZone: "UTC" }, list));
+  const html = renderToStaticMarkup(createElement(NextIntlClientProvider, { locale: "en", messages: en, timeZone: "UTC", children: list }));
   assert.equal((html.match(/&lt;em&gt;literal&lt;\/em&gt;/g) || []).length, 3);
   assert.equal((html.match(/<strong>bold<\/strong>/g) || []).length, 3);
   assert.equal((html.match(/<code[^>]*>sample<\/code>/g) || []).length, 3);
@@ -93,7 +93,11 @@ test("workspace projections and explicit AI activation keep secrets server-side"
     assert.equal(providerCalls, 0);
     await verifyResponse(await testRoute.POST(admin("ai-settings/test", "POST")), 200);
     assert.equal(providerCalls, 1);
-    assert.deepEqual(await getAIConfig(workspaceId), { model, apiKey: fresh });
+    const config = await getAIConfig(workspaceId);
+    assert.equal(config?.model, model);
+    assert.equal(config?.apiKey, fresh);
+    assert.equal(config?.kind, "legacy");
+    assert.equal(config?.mode, "chat_completions");
     for (const value of [await getWorkspace(workspaceId), await updateWorkspace(workspaceId, "Renamed"), await getAISettings(workspaceId)]) {
       const encoded = JSON.stringify(value);
       assert.ok(!encoded.includes(legacy) && !encoded.includes(fresh) && !encoded.includes(secretRef));

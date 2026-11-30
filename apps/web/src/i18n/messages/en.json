@@ -123,8 +123,11 @@
     "ai": {
       "title": "AI agent", "description": "Configure the AI assistant that can answer questions about your CRM data and take actions on your behalf.",
       "disclosure": "When AI is enabled and used, OpenRouter and the selected model provider receive chat history, CRM schema and tool results, which may contain workspace data. Enable it only if your workspace permits sharing that data with these providers.",
-      "keyConfigured": "A workspace key is configured on the server.", "keyMissing": "Ask your deployment operator to provision a workspace key.",
-      "enable": "Enable AI in this workspace", "model": "Model", "test": "Test connection", "testing": "Testing connection…", "connected": "Connection successful"
+      "destination": "Destination: {baseUrl} ({mode})",
+      "customDisclosure": "When AI is used, chat history, CRM schema, and tool results are sent to this provider. Check its data retention policy before enabling AI. Usage limits and costs are shared across this installation.",
+      "providerInvalid": "The server AI provider configuration is invalid. Contact your deployment operator.",
+      "keyConfigured": "An AI key is configured on the server.", "keyMissing": "Ask your deployment operator to provision an AI key.",
+      "enable": "Enable AI in this workspace", "model": "Model ID", "test": "Test connection", "testing": "Testing connection…", "connected": "Connection successful"
     },
     "openclaw": {
       "nav": "OpenClaw", "title": "OpenClaw integration", "description": "Generate a skill file to connect your CRM instance with <link>OpenClaw</link>. This lets OpenClaw agents interact with your CRM data.",
@@ -138,7 +141,7 @@
       "loadMembers": "Could not load workspace members.", "addMember": "Could not add the member. Try again.", "changeRole": "Could not change the member’s role. Try again.", "removeMember": "Could not remove the member. Try again.",
       "loadObjects": "Could not load objects.", "loadAttributes": "Could not load attributes.", "addAttribute": "Could not add the field. Try again.", "deleteAttribute": "Could not delete the field. Try again.",
       "loadKeys": "Could not load API keys.", "createKey": "Could not create the API key. Try again.", "revokeKey": "Could not revoke the API key. Try again.", "copy": "Could not copy to the clipboard. Try again.",
-      "loadAI": "Could not load AI settings.", "saveAI": "Could not save AI settings. Try again.", "invalidAI": "Select a valid model. To enable AI, make sure a workspace key is configured on the server.", "testNotConfigured": "Save AI as enabled and make sure a workspace key is configured on the server, then try again.", "testAI": "Could not connect to the AI provider. Check the configuration and try again."
+      "loadAI": "Could not load AI settings.", "saveAI": "Could not save AI settings. Try again.", "invalidAI": "Reload to verify the current provider, enter a valid model ID, and make sure the server key is configured before enabling AI.", "testNotConfigured": "Save AI as enabled for the current provider and make sure its server key is configured, then try again.", "testAI": "Could not connect to the AI provider. Check the configuration and try again."
     }
   },
   "chat": {

@@ -45,7 +45,8 @@ jobs:
         run: |
           node --import tsx --experimental-test-module-mocks --test \
             e2e/security-*.test.ts e2e/record-query-policy.test.ts \
-            e2e/record-reference-isolation.test.ts e2e/chat-pending-state.test.ts e2e/mcp-parity.test.mts
+            e2e/record-reference-isolation.test.ts e2e/chat-pending-state.test.ts \
+            e2e/ai-provider*.test.ts e2e/mcp-parity.test.mts
       - run: pnpm --filter @openclaw-crm/web exec playwright install --with-deps chromium
       - name: Verify default and consent-gated network traffic
         env:

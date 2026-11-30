@@ -1,16 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getAuthContext, unauthorized, badRequest, forbidden, notFound, success, type AuthContext } from "@/lib/api-utils";
-import { decideTool, savePendingToolCall } from "@/services/chat-decisions";
-import {
-  getAIConfig,
-  buildSystemPrompt,
-  buildConversationMessages,
-  saveMessage,
-  getToolHandler,
-  callOpenRouter,
-  type ToolCall,
-} from "@/services/ai-chat";
+import { getAuthContext, unauthorized, badRequest, forbidden, notFound, success } from "@/lib/api-utils";
+import { decideTool } from "@/services/chat-decisions";
+import { AI_NOT_CONFIGURED } from "@/services/ai-settings";
+import { chatStream } from "@/services/chat-stream";
 
 export const maxDuration = 60;
 
@@ -22,168 +15,15 @@ export async function POST(req: NextRequest) {
 
   const input = inputSchema.safeParse(await req.json().catch(() => null));
   if (!input.success) return badRequest("Invalid tool decision");
-  const { conversationId } = input.data;
-  const config = await getAIConfig(ctx.workspaceId);
-  const decision = await decideTool(ctx, input.data, Boolean(config));
+  const decision = await decideTool(ctx, input.data);
   if (decision.status === "unauthorized") return unauthorized();
   if (decision.status === "forbidden") return forbidden();
   if (decision.status === "missing") return notFound("Tool call not found");
   if (decision.status === "conflict") return NextResponse.json({ error: { code: "CONFLICT", message: "Tool call already decided" } }, { status: 409 });
   if (decision.status === "replay") return success({ result: decision.result, replayed: true });
-  if (decision.status === "disabled") return badRequest("AI is disabled for this workspace");
-  if (!config) return success({ result: decision.result });
-  const toolCtx = decision.context;
-
-  // Continue streaming only after the decision and CRM mutation have committed.
-  const systemPrompt = await buildSystemPrompt(ctx.workspaceId);
-  const historyMessages = await buildConversationMessages(ctx, conversationId);
-  const openRouterMessages = [
-    { role: "system" as const, content: systemPrompt },
-    ...historyMessages,
-  ];
-
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream({
-    async start(controller) {
-      try {
-        await streamContinuation(config, openRouterMessages, conversationId, toolCtx, controller, encoder);
-      } catch (e) {
-        const errorMsg = "Stream error";
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: errorMsg })}\n\n`));
-      } finally {
-        controller.enqueue(encoder.encode(`data: [DONE]\n\n`));
-        controller.close();
-      }
-    },
-  });
-
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-    },
-  });
-}
-
-async function streamContinuation(
-  config: { apiKey: string; model: string },
-  openRouterMessages: Array<{ role: string; content?: string | null; tool_calls?: unknown[]; tool_call_id?: string; name?: string }>,
-  conversationId: string,
-  toolCtx: AuthContext,
-  controller: ReadableStreamDefaultController,
-  encoder: TextEncoder,
-  depth = 0
-) {
-  if (depth > 10) {
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: "Too many tool call rounds" })}\n\n`));
-    return;
-  }
-
-  const res = await callOpenRouter(config, openRouterMessages as Parameters<typeof callOpenRouter>[1], toolCtx);
-  if (!res.ok) {
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "error", error: `OpenRouter error: ${res.status}` })}\n\n`));
-    return;
-  }
-
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let fullContent = "";
-  let toolCalls: ToolCall[] = [];
-  let currentToolCallIndex = -1;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const data = line.slice(6).trim();
-      if (data === "[DONE]") continue;
-
-      try {
-        const parsed = JSON.parse(data);
-        const delta = parsed.choices?.[0]?.delta;
-        if (!delta) continue;
-
-        if (delta.content) {
-          fullContent += delta.content;
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ type: "token", content: delta.content })}\n\n`)
-          );
-        }
-
-        if (delta.tool_calls) {
-          for (const tc of delta.tool_calls) {
-            const idx = tc.index ?? 0;
-            if (idx > currentToolCallIndex) {
-              currentToolCallIndex = idx;
-              toolCalls.push({
-                id: tc.id || "",
-                type: "function",
-                function: { name: tc.function?.name || "", arguments: "" },
-              });
-            }
-            const current = toolCalls[toolCalls.length - 1];
-            if (tc.id) current.id = tc.id;
-            if (tc.function?.name) current.function.name = tc.function.name;
-            if (tc.function?.arguments) current.function.arguments += tc.function.arguments;
-          }
-        }
-      } catch {}
-    }
-  }
-
-  if (toolCalls.length > 0) {
-    toolCalls = toolCalls.slice(0, 1);
-    const [call] = toolCalls;
-    const handler = getToolHandler(call.function.name, toolCtx);
-    if (handler?.requiresConfirmation) {
-      const pending = await savePendingToolCall(conversationId, fullContent || null, call);
-      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "tool_call_pending", ...pending })}\n\n`));
-      return;
-    }
-
-    await saveMessage(conversationId, "assistant", { content: fullContent || null, toolCalls });
-
-    for (const tc of toolCalls) {
-      if (!handler) {
-        const content = JSON.stringify({ error: "Tool unavailable" });
-        await saveMessage(conversationId, "tool", { content, toolCallId: tc.id, toolName: tc.function.name });
-        openRouterMessages.push({ role: "assistant", content: fullContent || null, tool_calls: toolCalls });
-        openRouterMessages.push({ role: "tool", content, tool_call_id: tc.id, name: tc.function.name });
-        continue;
-      }
-
-      let parsedArgs: Record<string, unknown> = {};
-      try { parsedArgs = JSON.parse(tc.function.arguments); } catch {}
-
-      controller.enqueue(encoder.encode(
-        `data: ${JSON.stringify({ type: "tool_executing", name: tc.function.name, arguments: parsedArgs })}\n\n`
-      ));
-
-      try {
-        const result = await handler.execute(parsedArgs, toolCtx);
-        const resultStr = JSON.stringify(result);
-        await saveMessage(conversationId, "tool", { content: resultStr, toolCallId: tc.id, toolName: tc.function.name });
-        openRouterMessages.push({ role: "assistant", content: fullContent || null, tool_calls: toolCalls as unknown[] });
-        openRouterMessages.push({ role: "tool", content: resultStr, tool_call_id: tc.id, name: tc.function.name });
-      } catch (e) {
-        const errStr = JSON.stringify({ error: "Tool failed" });
-        await saveMessage(conversationId, "tool", { content: errStr, toolCallId: tc.id, toolName: tc.function.name });
-        openRouterMessages.push({ role: "assistant", content: fullContent || null, tool_calls: toolCalls as unknown[] });
-        openRouterMessages.push({ role: "tool", content: errStr, tool_call_id: tc.id, name: tc.function.name });
-      }
-    }
-
-    await streamContinuation(config, openRouterMessages, conversationId, toolCtx, controller, encoder, depth + 1);
-  } else if (fullContent) {
-    const msg = await saveMessage(conversationId, "assistant", { content: fullContent });
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "done", messageId: msg.id })}\n\n`));
-  }
+  if (decision.status === "disabled") return badRequest(AI_NOT_CONFIGURED);
+  if (decision.status === "provider-changed") return badRequest("The AI provider changed. Reject this proposal and request a new one.");
+  // A stale proposal can be rejected without contacting the provider.
+  if (!decision.config) return success({ result: decision.result });
+  return chatStream(decision.config, input.data.conversationId, decision.context);
 }
